@@ -1,0 +1,156 @@
+# Handoff: notebooks 09 (recency weighting) and 10 (European minutes)
+
+Paused 2026-11-28, ~15:50. Branch: `recency-weighting` (pushed to GitHub, no PR yet).
+A new Claude session should read this file first, then continue from **Next steps**.
+
+## What the user asked for
+
+1. **Notebook 09:** does weighting recent training data more improve the models? The user strongly believes it
+   does ("recent seasons and games should count more"), but wants a fair test, not a confirmation.
+2. **Notebook 10:** do midweek European minutes (UCL / UEL / UECL) improve the minutes model, especially for
+   rotation-relevant players? FA Cup and Carabao Cup are deferred, because PitchAPI doesn't cover them. If European
+   minutes show real value in the minutes model or any other model, consider adding a domestic-cup source
+   (e.g. API-Football).
+3. For each notebook: summarise the findings in plain language with the key numbers, list the decisions with a
+   recommendation, then **wait for the user's decisions**. After that, implement them, record them at the end of
+   each notebook, and commit and push to a new PR. Remaining follow-ups after 09/10: multi-gameweek predictions
+   (3/5/10 GWs) and better haul probabilities.
+4. **Standing rule:** every model decision, with the analytics or charts behind it, goes into README.md's
+   *Decision log*, with charts saved as `docs/img/nbNN_<what>.png`.
+
+### Notebook 08 decisions, given by the user (still to be recorded)
+
+1. Adopt the component model as the production model.
+2. Keep team-specific home advantage on **only if it's significant**. The notebook 08 re-test showed no gain
+   (top-20 picks: 4.942 with it vs 4.957 without), so it stays **off**. Record both decisions at the end of
+   notebook 08 and in the README in the same PR as 09/10.
+
+## Environment
+
+- `.env` holds `DATABASE_URL` (Supabase session pooler) and `PITCHAPI_API_KEY`. It is git-ignored; never print it.
+- `.venv/` with `requirements.txt` installed (Python 3.14, pandas 3.1, lightgbm 4.7). All 25 tests pass.
+- Docker is not installed, so there's no local Postgres.
+- **Database rule from the user:** test new European data in a separate store first (local JSON / parquet under
+  `data/`); add it to Supabase only if it shows incremental value. So far Supabase has only been **read**.
+
+## Code added on this branch
+
+| File | What |
+|---|---|
+| `fpl_engine/models/weights.py` | `RecencyWeights(half_life_days, season_multipliers)`: callable `sample_weight` hook, normalised to mean 1 |
+| `models/minutes.py`, `direct.py`, `attacking.py`, `defensive.py`, `simulate.py` | Every component accepts `sample_weight`. `ComponentModel` gains `train_from`, `minutes_train_from`, `calib_days` (None = no 365-day window) and `name`. `DirectLGBM` gains `train_from` and `name`. **Defaults reproduce production exactly.** |
+| `scripts/build_frames.py` | Caches the modelling frame from 2016-17 to `data/frames/model_frame_2016-17.parquet` (~40 s) |
+| `scripts/recency_experiment.py` | Notebook 09: `minutes` and `others` component screens, plus `full NAME...` full simulation backtests |
+| `fpl_engine/sources/pitchapi_europe.py` | Fetches UCL/UEL/UECL matches of PL clubs (finished + scheduled) and player stats; `sync_season` for production |
+| `fpl_engine/features/europe.py` | `load()` (database + local JSON) and `add_europe_features()` (8 leak-free features, see the module docstring) |
+| `scripts/europe_experiment.py` | Notebook 10: `fetch` (local top-up, no DB writes) and `features`. The `minutes` / `full` stages are **not written yet**: they wait for the notebook 09 decision, so both arms use the chosen training setup |
+
+Not yet written: `notebooks/09_recency_weighting.ipynb`, `notebooks/10_european_minutes.ipynb`, and the
+`sync-europe` CLI / daily job / live-prediction wiring (only if notebook 10 is adopted).
+
+## Results so far (notebook 09)
+
+All results use the same protocol as notebook 08: evaluate 2024-25 onwards, retrain every 5 gameweeks. Results files
+are in `data/backtests/`, which is git-ignored and **only on the user's computer**. If they're missing, re-run the
+commands below.
+
+### Stage 1a: minutes model (rotation-relevant rows; log loss, lower is better)
+
+Paired per-gameweek differences vs current; "SE" is the standard error of the mean difference.
+
+| Variant | Log loss | vs current | SE | GWs better |
+|---|---|---|---|---|
+| 2016-17 onwards, season weights (1, .75, .5, .25) | 0.7498 | −0.0024 | 0.0010 | 61% |
+| 2016-17 onwards, half-life 1095d | 0.7499 | −0.0023 | 0.0009 | 65% |
+| 2016-17 onwards, half-life 730d | 0.7502 | −0.0020 | 0.0007 | 66% |
+| 2016-17 onwards, unweighted | 0.7504 | −0.0018 | 0.0014 | 57% |
+| 2016-17 onwards, season weights (1, .5, .25, .1) | 0.7512 | −0.0009 | 0.0009 | 52% |
+| **current: 2022-23 onwards, unweighted** | 0.7522 | — | — | — |
+| 2022-23 onwards, half-life 730d | 0.7527 | +0.0005 | 0.0005 | 52% |
+| 2016-17 onwards, half-life 365d | 0.7528 | +0.0006 | 0.0007 | 47% |
+| 2022-23 onwards, half-life 365d | 0.7537 | +0.0015 | 0.0007 | 42% |
+| 2022-23 onwards, half-life 180d | 0.7590 | +0.0068 | 0.0014 | 27% |
+| 2016-17 onwards, half-life 180d | 0.7592 | +0.0070 | 0.0015 | 30% |
+
+**Reading:** strong recency weighting **hurts** the minutes model. More history with *gentle* decay helps slightly
+(~0.3% log loss, 2–3 SE). The user's hypothesis holds only in a mild form. Note that this baseline (0.7522) differs
+from notebook 04's 0.7413 because the evaluation now runs further into 2026-27 and features are built from 2016-17;
+compare only within this table.
+
+### Stage 1b: other components (players who played, evaluated at actual minutes and events)
+
+| Variant | Goals LL | Assists LL | DC Brier | Bonus MAE | Save-pts MAE | Card Brier |
+|---|---|---|---|---|---|---|
+| **current: last-365-day window, unweighted** | **−0.2659** | −0.2698 | **0.0818** | 0.1693 | 0.5588 | 0.1107 |
+| window 365 + half-life 180d | −0.2661 | **−0.2697** | 0.0819 | **0.1685** | 0.5585 | 0.1107 |
+| window 365 + half-life 90d | −0.2662 | −0.2697 | 0.0819 | 0.1689 | 0.5588 | 0.1108 |
+| all since 2022-23, half-life 180d | −0.2662 | −0.2697 | 0.0819 | 0.1685 | 0.5578 | 0.1108 |
+| all since 2022-23, half-life 365d | −0.2662 | −0.2698 | 0.0820 | 0.1686 | 0.5574 | 0.1108 |
+| all since 2022-23, half-life 730d | −0.2664 | −0.2700 | 0.0821 | 0.1687 | 0.5573 | 0.1108 |
+| all since 2022-23, unweighted | −0.2666 | −0.2703 | 0.0823 | 0.1693 | **0.5572** | 0.1107 |
+
+**Reading:** the existing 365-day calibration window already captures almost all the recency benefit. Extra
+weighting changes bonus by about 0.5% and everything else in the 4th decimal. Paired SEs still need computing in
+the notebook.
+
+### Stage 2: full simulation backtests (top-20 picks metric)
+
+`full_configs()` in `scripts/recency_experiment.py`:
+`current`, `minutes_from2016_seasons`, `minutes_from2016_hl730`, `best_combo`, `all_hl365`, `all_hl180`,
+`direct`, `direct_hl365`, `direct_from2016_seasons`.
+
+At pause time, `current` was running (~10+ min per component config, ~3 min per direct config). Each config saves
+`data/backtests/recency_full_<name>.parquet` when finished.
+
+**Leak found and fixed. The direct LightGBM results must be re-run.** The first cached frame included
+`team_goals` / `opp_goals` (realised match scores, added by `add_match_scores`). `DirectLGBM` uses every numeric
+non-target column, so it saw the results: top-20 picks rose to an impossible 7.1, against 4.8 in notebook 08. Fixes:
+`build_frames.py` no longer adds them, and `direct.EXCLUDE` now lists them as a guard. The leaky direct results were
+deleted. The cached frame still contains the two columns, but nothing reads them now (the minutes model uses a fixed
+feature list, and the other components and the stage-1 screens never use them), so the stage-1 results and the
+`current` run are valid. Rebuilding the frame is optional (`scripts/build_frames.py`, ~40 s). **Sanity check for
+every new full run:** top-20 picks for `current` should be close to notebook 08's ~4.96, and direct LightGBM close to
+~4.80.
+
+## Notebook 10 so far
+
+- PitchAPI covers UCL / UEL / UECL from 2021-22, but has **no FA Cup or EFL Cup**.
+- **Supabase already holds European data**, loaded by the lost earlier attempt on 2026-11-23: `raw.provider_records`
+  entities `euro_match` (380 finished matches of PL clubs, 2022-23 → 2026-11-05, `parent_id` = UCL/UEL/UECL) and
+  `euro_match_players` (380). 99.7% of PL-club players' appearances link to FPL ids via `core.player_source_ids`.
+  Missing: ties after 2026-11-05 and scheduled (upcoming) ties. `europe_experiment.py fetch` tops those up into
+  `data/europe/europe_2026-27.json` **without writing to the database**.
+
+## Next steps
+
+1. Check `data/backtests/` for `recency_full_current.parquet`; re-run `full current` if it's missing.
+2. Run the remaining full configs, one or two at a time (the direct ones are quick):
+   ```bash
+   .venv/Scripts/python scripts/recency_experiment.py full direct direct_hl365 direct_from2016_seasons
+   .venv/Scripts/python scripts/recency_experiment.py full minutes_from2016_seasons best_combo all_hl365 all_hl180
+   ```
+   (`minutes_from2016_hl730` is optional.) Then compute top-20 picks, MAE, rank correlation and calibration per
+   config, plus paired per-gameweek differences vs `current` with SE, like notebook 08 cell 4.
+3. Write `notebooks/09_recency_weighting.ipynb` in the style of notebooks 04–08: it loads the results from
+   `data/backtests/`, explains in plain language, shows charts (log loss vs half-life; top-20 by config with
+   error bars) and ends with "✅ Decisions for you" and a recommendation. Expected recommendation, if the full
+   backtest agrees: train the minutes model from 2016-17 with gentle decay; leave the other components as they are.
+4. Present the notebook 09 summary to the user and **wait for decisions**.
+5. Then notebook 10: `europe_experiment.py fetch`, then `features`; add a `minutes` stage (base features vs
+   + European features vs schedule-only, using notebook 09's chosen training setup), focusing on rotation-relevant
+   players at clubs in Europe and fixtures within ±4 days of a tie; then a full backtest. Write the notebook,
+   present it, wait for decisions.
+6. After the decisions: implement them (if European features are adopted: `sync-europe` CLI + daily job, Supabase
+   write after the user's OK, live predictions in `live.py`), record the decisions at the end of notebooks 08/09/10
+   and in the README Decision log with charts, re-run the full backtest to confirm the top-20 gain, then commit,
+   push and open a PR.
+
+## How to resume
+
+```bash
+cd "FPL Prediction Model + UI"
+git fetch && git switch recency-weighting && git pull
+# if .venv is missing: python -m venv .venv && .venv/Scripts/python -m pip install -r requirements.txt
+# if data/frames is missing: .venv/Scripts/python scripts/build_frames.py --since 2016-17
+# if the stage-1 results are missing: .venv/Scripts/python scripts/recency_experiment.py components   (~1 h)
+```
