@@ -28,15 +28,28 @@ the older sections for background.
    backtest table and chart; the GW12 bug), loads everything from `data/backtests/`, and skips any full config whose
    parquet is missing. Its final "✅ Decisions for you" cell is a placeholder to fill in once the results are known.
 
-**Full backtests finished after the save:** `minutes_from2016_seasons`, `all_hl365`, `all_hl180` (~11 min each).
-**Still missing:** `best_combo` (it was running when the session was interrupted; re-run it unless
-`data/backtests/recency_full_best_combo.parquet` exists).
+**All full backtests are done** (`data/backtests/recency_full_*.parquet`; nothing needs re-running).
+Rotation-relevant, GW12 excluded, 87 gameweeks; top-20 difference vs `current` is paired per gameweek:
 
-First look (GW12 excluded; top-20 picks vs `current` 4.903, paired SE): `all_hl365` 4.957 (+0.054, SE 0.033, z ~1.6);
-`all_hl180` 4.925 (+0.022, SE 0.036); MAE slightly worse for both (2.012 / 2.008 vs 1.999), rank corr unchanged.
-So strong recency **nudges top-20 picks up, but not significantly**, while MAE and the component metrics get worse.
-That result needs careful, honest wording in the notebook: it's the user's hypothesis, so report the hint of an
-effect without overselling it. `minutes_from2016_seasons` isn't summarised yet.
+| Config | MAE | Rank corr / GW | Top-20 picks | vs current | SE |
+|---|---|---|---|---|---|
+| component_all_hl365 | 2.012 | 0.455 | 4.957 | +0.054 | 0.033 |
+| component_all_hl180 | 2.008 | 0.454 | 4.925 | +0.022 | 0.036 |
+| component_best_combo | **1.995** | **0.459** | 4.905 | +0.002 | 0.037 |
+| **component_sim (current)** | 1.999 | 0.456 | 4.903 | — | — |
+| component_minutes2016_seasons | 1.996 | 0.458 | 4.882 | −0.022 | 0.030 |
+| direct_lgbm_hl365 | 2.023 | 0.440 | 4.836 | −0.067 | 0.084 |
+| direct_lgbm_from2016_seasons | 2.022 | 0.446 | 4.788 | −0.116 | 0.081 |
+| direct_lgbm | 2.020 | 0.445 | 4.780 | −0.124 | 0.094 |
+
+**Reading (for the notebook's conclusion):** no configuration changes top-20 picks by more than ~1.6 SE.
+Strong recency everywhere (`all_hl365`) gives the biggest top-20 nudge (+0.05) but the worst MAE, and it makes goals
+and defensive-contribution predictions significantly worse at component level, so its top-20 gain is most likely
+noise. The gentle minutes setting (`minutes2016_seasons`, `best_combo`) improves MAE, rank correlation and minutes
+log loss slightly, with top-20 unchanged. Honest conclusion: **recency weighting is not a material improvement;
+today's windows already capture it.** The defensible small change is the gentle minutes setting (better probabilities,
+same picks), or keeping everything as it is. Present `all_hl365` fairly, since it's the user's hypothesis: a
+possible small top-20 effect, not significant, worth re-checking as more 2026-27 gameweeks are played.
 
 **Results with GW12 excluded (use these, not the older tables below)**
 - Minutes model, rotation-relevant log loss vs current (0.7377): from2016_hl730 −0.0018 (z −2.8, 66% of GWs better);
@@ -53,10 +66,7 @@ effect without overselling it. `minutes_from2016_seasons` isn't summarised yet.
   right.**
 
 **Next steps (second session onwards)**
-1. Run the missing full config (only `best_combo`, unless its parquet exists):
-   ```bash
-   .venv/Scripts/python scripts/recency_experiment.py full best_combo
-   ```
+1. ~~Run the missing full configs~~: all done.
 2. Sanity-check each run (top-20 for `current` ≈ 4.90 with GW12 excluded).
 3. Execute the notebook (from `notebooks/`):
    `../.venv/Scripts/python -m jupyter nbconvert --to notebook --execute --inplace 09_recency_weighting.ipynb --ExecutePreprocessor.timeout=900`.
