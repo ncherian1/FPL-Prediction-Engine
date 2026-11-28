@@ -99,8 +99,17 @@ the notebook.
 `current`, `minutes_from2016_seasons`, `minutes_from2016_hl730`, `best_combo`, `all_hl365`, `all_hl180`,
 `direct`, `direct_hl365`, `direct_from2016_seasons`.
 
-At pause time, `current` was running (~10+ min per component config, ~3 min per direct config). Each config saves
-`data/backtests/recency_full_<name>.parquet` when finished.
+**Done: `current`** (14 min; component configs take ~14 min each, direct ones ~3 min). Each config saves
+`data/backtests/recency_full_<name>.parquet`. Rotation-relevant, 88 gameweeks:
+
+| Run | MAE | Rank corr / GW | Top-20 picks |
+|---|---|---|---|
+| notebook 08 (87 GWs) | 2.000 | 0.455 | 4.957 |
+| **`current` here (88 GWs)** | **2.004** | **0.452** | **4.848** |
+
+These are consistent (no leak). Top-20 picks is ~0.1 lower because there's one more gameweek and features are built
+from 2016-17 history. **Compare every notebook 09 config with this `current` run (same data), not with notebook 08's
+numbers.**
 
 **Leak found and fixed. The direct LightGBM results must be re-run.** The first cached frame included
 `team_goals` / `opp_goals` (realised match scores, added by `add_match_scores`). `DirectLGBM` uses every numeric
@@ -123,7 +132,7 @@ every new full run:** top-20 picks for `current` should be close to notebook 08'
 
 ## Next steps
 
-1. Check `data/backtests/` for `recency_full_current.parquet`; re-run `full current` if it's missing.
+1. Check `data/backtests/` for `recency_full_current.parquet` (finished before the pause); re-run `full current` only if it's missing.
 2. Run the remaining full configs, one or two at a time (the direct ones are quick):
    ```bash
    .venv/Scripts/python scripts/recency_experiment.py full direct direct_hl365 direct_from2016_seasons
