@@ -81,7 +81,266 @@ The production model is the **component model** (`fpl_engine/models/simulate.py`
 
 Live predictions (`fpl_engine/live.py`) apply FPL's injury flags and penalty-taker order. Each run is saved, append-only, in `predictions.model_runs` and `predictions.player_fixture_predictions`; `predictions.v_latest_gameweek` shows the latest run per gameweek.
 
-The model was designed step by step in `notebooks/00`–`08`, with each design decision recorded at the end of its notebook. In the rolling backtest (2024-25 onwards, rotation-relevant players) it beats a direct LightGBM model and every baseline: each gameweek its top-20 picks averaged 4.96 actual points, against 4.80 for LightGBM and 3.92 for FPL form.
+The model was designed step by step in `notebooks/00`–`08`; every design decision is listed in the [Decision log](#decision-log) below. In the rolling backtest (2024-25 onwards, rotation-relevant players) it beats a direct LightGBM model and every baseline: each gameweek its top-20 picks averaged 4.96 actual points, against 4.80 for LightGBM and 3.92 for FPL form.
+
+## Decision log
+
+Every decision about the model is recorded here, with the reasoning and the analytics behind it. That covers choices made in a notebook and design choices made directly in code. The charts are in [docs/img/](docs/img/). Each notebook also lists its decisions in its final cell. Click a section to expand it.
+
+**When you make a model decision, record it here in the same change.** Record what was chosen, why, and the evidence: the options compared, backtest numbers, and calibration or comparison charts. Notebook decisions go under that notebook's heading, with charts saved as `docs/img/nbNN_<what-it-shows>.png`. Design choices made outside a notebook (a new component, changed thresholds, windows or retraining cadence, a new data source) get their own section, with charts saved as `docs/img/<topic>.png`. Refactors and bug fixes that don't change the model's behaviour don't need an entry.
+
+| # | Notebook | Key decisions |
+|---|---|---|
+| 00 | Data tour | Rotation-relevant players are the headline population; a return is 6+ points and a haul is 10+ |
+| 01 | Scoring engine | Re-score all seasons under 2026-27 rules; back-fill defensive counts from PitchAPI |
+| 01b | Player matching | Rescale older seasons' defensive counts to today's definitions |
+| 02 | Features & leakage | Shrinkage k = 540 / 90 min; absences capped at 60 days; double gameweeks = sum of fixtures |
+| 03 | Baselines & backtest | Primary metric is the top-20 picks' actual points; evaluate on 2024-25 onwards |
+| 04 | Minutes model | LightGBM minutes model; FPL availability flags cap P(plays) |
+| 05 | Team strength | xG-only ratings, 365-day half-life; league-wide home advantage only |
+| 06 | Player attacking | xG/xA share model; no personal finishing multiplier |
+| 07 | Defence, saves, cards, bonus | Negative-binomial counts, event-based bonus, 10,000-sim full model |
+| 08 | Full model | Component model in production; team-specific home advantage off |
+
+<details>
+<summary><b>00 · Data tour</b>: what drives FPL points</summary>
+
+**Decisions**
+1. **Rotation-relevant players are the headline population** (played in 3+ of their last 5). Results are also reported for "all rows" and "played".
+2. **A return is 6+ points and a haul is 10+** (`RETURN_PTS, HAUL_PTS = 6, 10`).
+3. **Minutes are modelled first, and models use underlying numbers** (xG, xA, minutes, team strength) rather than raw points form.
+
+**Why**
+
+| | |
+|---|---|
+| ![Minutes played per player-fixture](docs/img/nb00_minutes_distribution.png) | ![Recent starts vs next-match minutes](docs/img/nb00_recent_starts_vs_minutes.png) |
+| **→ Decision 1.** 59% of player-fixtures are 0 minutes, mostly fringe players nobody picks. Judging models on every row would reward predicting zero. | **→ Decision 3.** Recent starts predict minutes, but even 5/5 regulars miss about 1 game in 10. Minutes uncertainty is the biggest driver of expected points. |
+| ![Points per appearance](docs/img/nb00_points_per_appearance.png) | ![Form regresses to the mean](docs/img/nb00_form_regression.png) |
+| **→ Decision 2.** Points are lopsided: most appearances score 1–3. 6+ marks a real return (goal, clean sheet plus bonus), and 10+ is a rare haul. | **→ Decision 3.** Hot form cools off: players averaging 6+ over their last 5 score about 4 next time. |
+
+</details>
+
+<details>
+<summary><b>01 · Scoring engine</b>: one points scale for every season</summary>
+
+**Decisions**
+1. **Training targets are re-scored under 2026-27 rules** for every season (`TARGET_RULES_SEASON` in `features/build.py`).
+2. **Defensive counts for 2021-22 → 2024-25 are back-filled from PitchAPI.**
+3. **Missing stats stay NULL, never zero.**
+4. **The component model trains on events, not points**, so rule changes are absorbed by applying the target season's rules.
+
+**Why:** the scoring engine reproduces official FPL points on **100% of 260,745 rows** in every season, so re-scoring is safe. PitchAPI's defensive counts match FPL's almost exactly where both exist (2025-26):
+
+![PitchAPI vs FPL defensive counts](docs/img/nb01_pitchapi_vs_fpl_defensive.png)
+
+*Team totals per match: correlation 0.997–0.998, identical in 88–94% of matches.*
+
+</details>
+
+<details>
+<summary><b>01b · Player matching</b>: consistent defensive stats across seasons</summary>
+
+**Decision:** **older seasons' defensive counts are rescaled to today's stat definitions.** For each stat and season, `factor = 2025-26 league average ÷ that season's league average`. Raw counts are untouched; the adjusted count is `core.v_player_match_stats.defensive_contribution_adjusted`, and the factors are in `core.stat_season_adjustments`.
+
+**Why:** the data provider's definitions drifted. Recoveries fell ~23% and clearances rose ~45% between 2023 and 2025. Without adjustment, older seasons make midfielders look too good and defenders too poor:
+
+![Season adjustment](docs/img/nb01b_season_adjustment.png)
+
+*After adjustment, the share of appearances earning defensive-contribution points varies by only 3–4 points across seasons (it was 11–14).*
+
+</details>
+
+<details>
+<summary><b>02 · Features &amp; leakage</b> (2026-11-23)</summary>
+
+**Decisions**
+1. **Strictly pre-deadline features.** A test enforces that no feature uses the match it predicts.
+2. **Windows:** last-3/5/10 and EWM are all kept as candidates, and each model picks its own.
+3. **Shrinkage:** `k` = **540 minutes** for attacking and scoring stats and **90 minutes** for defensive counts.
+4. **Long absences:** `days_since_last` is capped at **60**, plus a `long_absence` flag.
+5. **Double gameweeks are the sum of per-fixture predictions.** Features are always per match: all 5,521 DGW pairs have identical pre-deadline features.
+
+**Why**
+
+Leakage makes a model look far better than it is:
+
+| last-5 average | Correlation with next points | MAE |
+|---|---|---|
+| leaky (includes the match being predicted) | 0.571 | 1.799 |
+| correct (pre-deadline only) | 0.255 | 2.233 |
+
+The best window differs by target, so no single window is hard-coded:
+
+![Window comparison](docs/img/nb02_window_comparison.png)
+
+*The most recent match is best for minutes (rank corr 0.588); EWM windows win for noisy rates like xGI and defensive actions.*
+
+Underlying numbers beat points form (rank correlation with next goals + assists: **0.172** vs **0.106**). Shrinkage `k` (minutes of position-average "benefit of the doubt"), rank correlation with the next match:
+
+| k (minutes) | xGI → G+A, MID/FWD | …players with < 450 min | defensive rate → count, DEF |
+|---|---|---|---|
+| 0 | 0.146 | 0.093 | **0.205** |
+| 90 | 0.158 | 0.104 | 0.203 |
+| 540 | **0.172** | **0.118** | 0.200 |
+| 900 | 0.173 | 0.118 | 0.199 |
+
+*Attacking stats need heavy shrinkage (the gain flattens after 540). Defensive actions happen many times a match, so little shrinkage is needed.*
+
+</details>
+
+<details>
+<summary><b>03 · Baselines &amp; backtest</b> (2026-11-23)</summary>
+
+**Decisions**
+1. **Primary metric: the actual points of the model's top-20 picks** per gameweek, among rotation-relevant players. **MAE and calibration are guard-rails.**
+2. **Retraining:** every 5 gameweeks while iterating, and every gameweek for the final evaluation.
+3. **Evaluate on 2024-25 onwards.** The bar to beat is `simple_linear`.
+
+**Why:** top-20 picks measures what a manager actually does with the model, which is choose players. The baselines set the bar:
+
+![Baselines](docs/img/nb03_baselines.png)
+
+</details>
+
+<details>
+<summary><b>04 · Minutes model</b> (2026-11-23)</summary>
+
+**Decisions**
+1. **The LightGBM minutes model is the minutes component.**
+2. **Availability overlay:** FPL's chance-of-playing caps P(plays); injured, suspended or unavailable players get 0.
+3. **Cup and European minutes are a tracked follow-up.** *Still open.*
+
+**Why:** LightGBM beats the simple lookup on every measure (backtest 2024-25 onwards, retrained every 5 GWs):
+
+| Rotation-relevant | Log loss | Brier: plays | Brier: 60+ | Expected-minutes MAE |
+|---|---|---|---|---|
+| **minutes_lgbm** | **0.741** | **0.125** | **0.159** | **23.7** |
+| minutes_lookup | 0.821 | 0.143 | 0.185 | 27.6 |
+
+It is well calibrated, but 6.2% of players it rates ≥90% to play still miss the game, almost always through late injury, illness or suspension it can't see. That is what the availability overlay is for.
+
+</details>
+
+<details>
+<summary><b>05 · Team strength</b> (2026-11-23)</summary>
+
+**Decisions**
+1. **Half-life of 365 days**, using up to 3 seasons of matches.
+2. **Team ratings learn from xG only** (weight 1.0). Finishing skill belongs in the player model.
+3. **PitchAPI team xG** is the source.
+4. **League-wide home advantage only.** No team-specific or player-specific home/away effects.
+
+**Why:** backtest on 860 fixtures (higher log-lik is better; lower MAE and Brier are better):
+
+| Model | Goal log-lik | Goal MAE | Clean-sheet Brier |
+|---|---|---|---|
+| half-life 540d | −1.4553 | 0.902 | 0.1766 |
+| **half-life 365d (chosen)** | **−1.4554** | **0.902** | **0.1767** |
+| FPL xG instead of PitchAPI xG | −1.4560 | 0.901 | 0.1772 |
+| xG weight 0.7 (part goals) | −1.4570 | 0.904 | 0.1767 |
+| half-life 180d | −1.4580 | 0.906 | 0.1775 |
+| xG weight 0 (goals only) | −1.4695 | 0.916 | 0.1781 |
+| half-life 60d | −1.4727 | 0.916 | 0.1807 |
+| official FDR lookup | −1.4843 | 0.945 | 0.1833 |
+| league average | −1.5078 | 0.979 | 0.1880 |
+
+*365 and 540 days are tied; 365 reacts faster to squad changes. PitchAPI xG correlates better with goals than summed FPL xG (0.559 vs 0.446). Every rating model beats FPL's official difficulty rating.*
+
+![Home advantage](docs/img/nb05_home_advantage.png)
+
+*League-wide home advantage is large and stable: about ×1.2 expected goals.*
+
+Finer home/away effects don't hold up:
+- **Team-specific home advantage:** only a tiny, statistically uncertain gain (log-lik −1.4554 → −1.4541). It was left off and re-tested on points in notebook 08, where it also didn't help.
+- **Player-specific home/away gaps are noise.** The gap's year-to-year correlation is −0.07 for xGI, 0.03 for points and 0.00 for bonus. Defensive actions (0.20) get a home/away input in notebook 07 instead.
+
+</details>
+
+<details>
+<summary><b>06 · Player attacking</b> (2026-11-23)</summary>
+
+**Decisions**
+1. **The share model is adopted for goals and assists.** It is team- and opponent-aware, uses an `ewm5` window and k = 10, is calibrated on the latest 365 days, and is retrained every 5 gameweeks.
+2. **No personal finishing multiplier.**
+3. **Penalty takers:** live predictions use FPL's penalty order; actual penalty-taking enters through xG share automatically.
+
+**Why:** rolling backtest on 26,423 appearances, 2024-25 onwards (higher log-lik is better):
+
+| Model | Goals log-lik | Goal Brier | Assists log-lik | Assist Brier |
+|---|---|---|---|---|
+| goals/90, last 10 (raw) | −0.574 | 0.0756 | −0.644 | 0.0771 |
+| xG/90 & xA/90 (shrunk) | −0.275 | 0.0680 | −0.280 | 0.0693 |
+| **share model** | **−0.266** | **0.0672** | **−0.270** | **0.0682** |
+
+*Window and k choices were within 0.005 log-lik of each other, so the exact setting matters little.*
+
+![Finishing persistence](docs/img/nb06_finishing_persistence.png)
+
+*Beating xG one season doesn't predict beating it the next (year-to-year correlation −0.014, 131 player-seasons). So xG share is the signal, and finishing above it is luck.*
+
+</details>
+
+<details>
+<summary><b>07 · Defence, saves, cards &amp; bonus</b> (2026-11-23)</summary>
+
+**Decisions**
+1. **Defensive contributions:** negative binomial with home and attacking-pressure inputs, plus 2-parameter Platt recalibration on the last 365 days.
+2. **Saves:** negative binomial with home and pressure inputs.
+3. **Cards:** shrunk personal rates.
+4. **Bonus is predicted from the match's events**, so a simulated brace earns bonus and a quiet game doesn't.
+5. **Full-model design:** simulate each player-fixture 10,000 times (minutes → team goals → goals/assists → clean sheet / goals conceded → defensive actions → saves → cards → bonus), score with 2026-27 rules, and sum double gameweeks.
+
+**Why**
+
+| Defensive contributions | Brier | Log loss | Predicted hit rate | Actual |
+|---|---|---|---|---|
+| **NB + home & pressure + recalibration** | **0.0819** | **0.2609** | **12.0%** | 12.4% |
+| NB + home & pressure (no recalibration) | 0.0821 | 0.2621 | 13.6% | 12.4% |
+| Poisson + home & pressure | 0.0825 | 0.2636 | 12.6% | 12.4% |
+| baseline: Poisson on last-10 rate | 0.0847 | 0.2703 | 12.8% | 12.4% |
+
+*Players make ×0.96 defensive actions at home, and ×1.04 per doubling of the opponent's expected goals.*
+
+| Other components | Model | Baseline |
+|---|---|---|
+| Save-points MAE | **0.560** (NB + home & pressure) | 0.567 (Poisson, no context) |
+| Yellow-card Brier | **0.1108** (personal rate, shrunk) | 0.1116 (position average) |
+| Bonus: correlation with actual | **0.80** (given match events) | 0.23 (bonus/90 × minutes) |
+
+</details>
+
+<details>
+<summary><b>08 · Full model</b></summary>
+
+**Decisions**
+1. **The component model (v1) is the production model.** It is stored by `python -m fpl_engine predict` and run by the daily job.
+2. **Team-specific home advantage stays off** (`team_home = False`).
+3. **Next steps (open):** notebook 09 recency weighting, cup and European minutes, a multi-gameweek horizon (3 / 5 / 10 GWs), and better haul probabilities.
+
+**Why:** it is best on every measure (rotation-relevant players, 2024-25 onwards, 26,461 player-gameweeks):
+
+| Model | MAE | Rank corr / GW | Top-20 picks: actual pts |
+|---|---|---|---|
+| **component_sim** | **2.000** | **0.455** | **4.957** |
+| component_sim + team-specific home | 2.000 | 0.455 | 4.942 |
+| direct_lgbm | 2.023 | 0.443 | 4.800 |
+| simple_linear | 2.035 | 0.433 | 4.770 |
+| season_avg | 2.129 | 0.344 | 4.378 |
+| last5_avg | 2.234 | 0.319 | 4.195 |
+| fpl_form | 2.328 | 0.287 | 3.916 |
+
+*The edge over direct LightGBM is ~0.16 points per pick per gameweek, about 1.8 standard errors: suggestive, not yet conclusive. For reference, the hindsight-perfect top 20 averages ~11.0.*
+
+![Probability calibration](docs/img/nb08_probability_calibration.png)
+
+*P(return) is well calibrated and beats the base rate (Brier 0.122 vs 0.134). P(haul) runs slightly low (3.7% predicted vs 4.2% actual), which is an open item. 89% of outcomes fall inside the p10–p90 range against an ideal of 80%, so the ranges are a little wide.*
+
+![Points distribution](docs/img/nb08_points_distribution.png)
+
+*Why simulate rather than predict one number: two players' distributions can differ sharply. Calvert-Lewin (4.93 xPts) has a much fatter return/haul tail than Haaland (3.63) in this gameweek, which is exactly what P(haul) captures for captaincy.*
+
+</details>
 
 ## Tests
 
