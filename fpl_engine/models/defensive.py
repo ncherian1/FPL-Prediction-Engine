@@ -18,6 +18,8 @@ from lightgbm import LGBMRegressor
 from scipy.stats import nbinom, poisson
 from sklearn.linear_model import LogisticRegression, PoissonRegressor
 
+from .weights import weights_for
+
 DC_THRESHOLD = {"DEF": 10, "MID": 12, "FWD": 12}
 AVG_LAM = 1.4        # typical expected goals per team-match; centres the pressure term
 
@@ -43,9 +45,16 @@ class CountModel:
     """Shared machinery for defensive contributions and saves."""
 
     def __init__(self, stat: str, rate_col: str, positions: tuple[str, ...], dispersion: bool = True,
-                 context: bool = True, calib_days: float = 365.0):
+                 context: bool = True, calib_days: float | None = 365.0, sample_weight=None):
         self.stat, self.rate_col, self.positions = stat, rate_col, positions
         self.dispersion, self.context, self.calib_days = dispersion, context, calib_days
+        self.sample_weight = sample_weight    # callable(train) -> weights (recency, notebook 09)
+
+    def _window(self, t):
+        """Rows used for fitting: the latest `calib_days` (None = all training rows)."""
+        if not self.calib_days:
+            return t
+        return t[t.kickoff_time >= t.kickoff_time.max() - pd.Timedelta(days=self.calib_days)]
 
     def _x(self, d):
         return pd.DataFrame({"home": d.was_home.astype(float),
@@ -55,14 +64,15 @@ class CountModel:
         return d[self.rate_col].fillna(0).clip(lower=0) * _mins(d, minutes)
 
     def fit(self, train):
-        t = train[(train.y_minutes > 0) & train.position.isin(self.positions)].dropna(subset=[f"y_{self.stat}"])
-        if self.calib_days:
-            t = t[t.kickoff_time >= t.kickoff_time.max() - pd.Timedelta(days=self.calib_days)]
+        t = self._window(train[(train.y_minutes > 0) & train.position.isin(self.positions)]
+                         .dropna(subset=[f"y_{self.stat}"]))
         e = self.base_mu(t).clip(lower=1e-3)
         y = t[f"y_{self.stat}"]
+        w = weights_for(self.sample_weight, t)
         if self.context:
             # Poisson GLM on y/e with weights e  ==  log-linear model with offset log(e)
-            self.glm = PoissonRegressor(alpha=1e-4, max_iter=500).fit(self._x(t), y / e, sample_weight=e)
+            self.glm = PoissonRegressor(alpha=1e-4, max_iter=500).fit(
+                self._x(t), y / e, sample_weight=e if w is None else e * w)
         mu = self.predict_mu(t)
         self.size = {pos: (nb_size(y[t.position == pos], mu[t.position == pos]) if self.dispersion else 1e6)
                      for pos in self.positions}
@@ -99,12 +109,12 @@ class DefensiveContributionModel(CountModel):
     def fit(self, train):
         super().fit(train)
         if self.recalibrate:
-            t = train[(train.y_minutes > 0) & train.position.isin(self.positions)].dropna(subset=["y_dc"])
-            t = t[t.kickoff_time >= t.kickoff_time.max() - pd.Timedelta(days=self.calib_days)]
+            t = self._window(train[(train.y_minutes > 0) & train.position.isin(self.positions)].dropna(subset=["y_dc"]))
             _, p = self._raw(t)
             y = (t.y_dc >= t.position.map(DC_THRESHOLD)).astype(int)
             # features are pre-deadline rates, so these are genuine out-of-sample predictions for each row
-            self.platt = LogisticRegression(C=1e6).fit(_logit(p).reshape(-1, 1), y)
+            self.platt = LogisticRegression(C=1e6).fit(_logit(p).reshape(-1, 1), y,
+                                                       sample_weight=weights_for(self.sample_weight, t))
         return self
 
     def predict(self, d, minutes=None):
@@ -150,12 +160,18 @@ class CardsModel:
     """P(yellow card) from a shrunk personal per-90 rate × minutes, calibrated on the latest year."""
     name = "cards"
 
+    def __init__(self, calib_days: float | None = 365.0, sample_weight=None):
+        self.calib_days, self.sample_weight = calib_days, sample_weight
+
     def fit(self, train):
         t = train[train.y_minutes > 0]
-        t = t[t.kickoff_time >= t.kickoff_time.max() - pd.Timedelta(days=365)]
+        if self.calib_days:
+            t = t[t.kickoff_time >= t.kickoff_time.max() - pd.Timedelta(days=self.calib_days)]
+        w = weights_for(self.sample_weight, t)
+        w = np.ones(len(t)) if w is None else w
         lam = t.yellow_cards90_ewm5.fillna(0) * _mins(t, None)
-        self.calib = float(t.y_yellow.sum() / lam.sum())
-        self.red_rate = float(t.y_red.sum() / (t.y_minutes.clip(upper=90).sum() / 90))
+        self.calib = float((t.y_yellow * w).sum() / (lam * w).sum())
+        self.red_rate = float((t.y_red * w).sum() / ((t.y_minutes.clip(upper=90) * w).sum() / 90))
         return self
 
     def predict(self, d, minutes=None):

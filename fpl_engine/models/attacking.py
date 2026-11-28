@@ -17,6 +17,7 @@ import pandas as pd
 from scipy.stats import poisson
 
 from . import team_strength as ts
+from .weights import weights_for
 
 
 # ---------------------------------------------------------------------------
@@ -57,8 +58,9 @@ class AttackingConfig:
 class AttackingModel:
     name = "attacking_share"
 
-    def __init__(self, cfg: AttackingConfig | None = None):
+    def __init__(self, cfg: AttackingConfig | None = None, sample_weight=None):
         self.cfg = cfg or AttackingConfig()
+        self.sample_weight = sample_weight    # callable(train) -> weights (recency, notebook 09)
 
     def _sums(self, d: pd.DataFrame, stat: str) -> pd.Series:
         return d[f"{stat}_sum_{self.cfg.window}"].fillna(0.0)
@@ -78,21 +80,24 @@ class AttackingModel:
 
     def fit(self, train: pd.DataFrame) -> None:
         t = train[(train.y_minutes > 0) & train.team_lam_for.notna()]
-        played = t  # priors from actual per-match totals in the training window
+        w = pd.Series(weights_for(self.sample_weight, t) if self.sample_weight else 1.0, index=t.index)
+        # priors from actual per-match totals in the training window (recency-weighted if a hook is given)
         self.prior_share = {
-            stat: played.groupby("position").apply(
-                lambda g: g[f"y_{stat}_raw"].sum() / g.team_xg_on_actual.sum(), include_groups=False)
+            stat: (t[f"y_{stat}_raw"].fillna(0) * w).groupby(t.position).sum()
+            / (t.team_xg_on_actual.fillna(0) * w).groupby(t.position).sum()
             for stat in ("xg", "xa")}
         if "kickoff_time" in t and self.cfg.calib_days:
-            t = t[t.kickoff_time >= t.kickoff_time.max() - pd.Timedelta(days=self.cfg.calib_days)]
+            keep = t.kickoff_time >= t.kickoff_time.max() - pd.Timedelta(days=self.cfg.calib_days)
+            t, w = t[keep], w[keep]
         sh = self.shares(t)
         mins = t.y_minutes.clip(upper=90) / 90
         raw_g = sh.share_xg * t.team_lam_for * mins * (sh.finishing if self.cfg.finishing else 1.0)
         raw_a = sh.share_xa * t.team_lam_for * mins
         # calibration: actual goals / assists per unit of raw expectation, by position
         self.calib = {
-            "goals": (t.y_goals.groupby(t.position).sum() / raw_g.groupby(t.position).sum()).to_dict(),
-            "assists": (t.y_assists.groupby(t.position).sum() / raw_a.groupby(t.position).sum()).to_dict()}
+            "goals": ((t.y_goals * w).groupby(t.position).sum() / (raw_g * w).groupby(t.position).sum()).to_dict(),
+            "assists": ((t.y_assists * w).groupby(t.position).sum()
+                        / (raw_a * w).groupby(t.position).sum()).to_dict()}
 
     def predict(self, test: pd.DataFrame, minutes: pd.Series | None = None) -> pd.DataFrame:
         """λ for goals and assists given minutes played (actual minutes by default, for component evaluation)."""

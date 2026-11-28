@@ -18,12 +18,12 @@ import itertools
 import numpy as np
 import pandas as pd
 from lightgbm import LGBMRegressor
-from scipy.stats import nbinom
 
 from ..scoring import Rules
-from .attacking import AttackingModel
+from .attacking import AttackingConfig, AttackingModel
 from .defensive import CardsModel, DefensiveContributionModel, SavesModel
 from .minutes import MinutesModel
+from .weights import weights_for
 
 RETURN_PTS, HAUL_PTS = 6, 10
 
@@ -36,8 +36,12 @@ class SimBonusModel:
     FEATURES = ["cls", "goals", "assists", "cs", "dc_hit", "save_pts", "pos_GKP", "pos_DEF", "pos_MID", "pos_FWD",
                 "bps90_ewm5", "bonus90_ewm5"]
 
+    def __init__(self, sample_weight=None):
+        self.sample_weight = sample_weight    # callable(train) -> weights (recency, notebook 09)
+
     def fit(self, train: pd.DataFrame) -> "SimBonusModel":
         t = train[train.y_minutes > 0].dropna(subset=["y_bonus"]).copy()
+        w = weights_for(self.sample_weight, t)
         thr = t.position.map({"DEF": 10, "MID": 12, "FWD": 12}).fillna(np.inf)
         t["cls"] = np.where(t.y_minutes >= 60, 2, 1)
         t["goals"], t["assists"] = t.y_goals.clip(upper=3), t.y_assists.clip(upper=2)
@@ -45,7 +49,8 @@ class SimBonusModel:
         t["dc_hit"] = (t.y_dc >= thr).astype(float)
         t["save_pts"] = np.floor(t.y_saves.fillna(0).astype(float) / 3).clip(upper=3)
         self.reg = LGBMRegressor(n_estimators=250, learning_rate=0.05, num_leaves=31, min_child_samples=100,
-                                 objective="poisson", verbose=-1).fit(t[self.FEATURES].astype(float), t.y_bonus)
+                                 objective="poisson", verbose=-1).fit(t[self.FEATURES].astype(float), t.y_bonus,
+                                                                      sample_weight=w)
         return self
 
     # event grid: (cls, goals, assists, cs, dc_hit, save_pts)
@@ -70,18 +75,30 @@ class SimBonusModel:
 class ComponentModel:
     name = "component_sim"
 
-    def __init__(self, rules: Rules, n_sims: int = 10_000, seed: int = 0, minutes_model=None):
+    def __init__(self, rules: Rules, n_sims: int = 10_000, seed: int = 0, minutes_model=None,
+                 sample_weight=None, train_from: str = "2022-23", minutes_train_from: str | None = None,
+                 calib_days: float | None = 365.0, name: str | None = None):
+        """sample_weight: recency hook applied to every component (notebook 09); None = unweighted.
+        train_from: first season the components train on (xG exists from 2022-23).
+        minutes_train_from: the minutes model only needs playing-time history, so it may start earlier.
+        calib_days: the attacking / defensive / saves / cards calibration window; None = all training rows
+        (useful when recency weights already down-weight old rows)."""
         self.rules, self.n_sims, self.seed = rules, n_sims, seed
-        self.minutes = minutes_model or MinutesModel()
+        self.sample_weight, self.train_from, self.calib_days = sample_weight, train_from, calib_days
+        self.minutes_train_from = minutes_train_from or train_from
+        self.minutes = minutes_model or MinutesModel(sample_weight=sample_weight)
+        if name:
+            self.name = name
 
     def fit(self, train: pd.DataFrame) -> "ComponentModel":
-        tr = train[train.season >= "2022-23"]
-        self.minutes.fit(tr)
-        self.attacking = AttackingModel(); self.attacking.fit(tr)
-        self.dc = DefensiveContributionModel().fit(tr)
-        self.saves = SavesModel().fit(tr)
-        self.cards = CardsModel().fit(tr)
-        self.bonus = SimBonusModel().fit(tr)
+        tr = train[train.season >= self.train_from]
+        w, cd = self.sample_weight, self.calib_days
+        self.minutes.fit(train[train.season >= self.minutes_train_from])
+        self.attacking = AttackingModel(AttackingConfig(calib_days=cd), sample_weight=w); self.attacking.fit(tr)
+        self.dc = DefensiveContributionModel(calib_days=cd, sample_weight=w).fit(tr)
+        self.saves = SavesModel(calib_days=cd, sample_weight=w).fit(tr)
+        self.cards = CardsModel(calib_days=cd, sample_weight=w).fit(tr)
+        self.bonus = SimBonusModel(sample_weight=w).fit(tr)
         return self
 
     # -- per-row ingredients (no randomness) ------------------------------------------------------------------
