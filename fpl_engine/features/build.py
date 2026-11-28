@@ -52,6 +52,9 @@ FROM core.v_player_match_stats v
 JOIN core.fixtures f USING (fixture_id)
 LEFT JOIN core.gameweeks gw ON gw.season = f.season AND gw.gameweek = f.gameweek
 WHERE v.season >= %s AND f.gameweek IS NOT NULL AND v.position IN ('GKP','DEF','MID','FWD')
+  -- only matches that have been played: during a gameweek, FPL lists every player of a not-yet-played fixture
+  -- with 0 minutes, which would otherwise enter training as "didn't play" (found in notebook 09)
+  AND (f.finished OR f.finished_provisional)
 """
 
 

@@ -1,7 +1,66 @@
 # Handoff: notebooks 09 (recency weighting) and 10 (European minutes)
 
-Paused 2026-11-28, ~15:50. Branch: `recency-weighting` (pushed to GitHub, no PR yet).
-A new Claude session should read this file first, then continue from **Next steps**.
+First paused 2026-11-28 ~15:50; **paused again ~17:30 (second session)**. Branch: `recency-weighting` (pushed;
+PR #8 merged an earlier WIP state into `main`, and `origin/main` has since been merged back into the branch).
+A new Claude session should read this file in full, start with **Status at the second pause** just below, and use
+the older sections for background.
+
+## Status at the second pause (read this first)
+
+**Done in the second session**
+1. Branch synced (`origin/main` merged in).
+2. **Bug found and fixed in production code:** during a gameweek, FPL lists every player of a not-yet-played fixture
+   with **0 minutes**, and `load_base` took those as "didn't play". 2026-27 GW12 was in progress, so 92% of its
+   rotation-relevant rows looked like non-appearances. Fix: `fpl_engine/features/build.py` `BASE_SQL` now keeps only
+   `(f.finished OR f.finished_provisional)` fixtures. Impact: (a) live `predict` run mid-gameweek trained on fake zeros;
+   now fixed; (b) backtests: GW12 was only ever a test gameweek, so the notebook simply **excludes unfinished
+   gameweeks from evaluation** (`INCOMPLETE`, read from `core.gameweeks.finished`). **No re-runs are needed for this.**
+   The cached frame `data/frames/model_frame_2016-17.parquet` still has GW12's zero rows; that's harmless with the
+   exclusion, and a rebuild (`scripts/build_frames.py`) would drop them.
+3. **Sanity check passed** (GW12 excluded, 87 completed gameweeks): `current` component MAE 1.999, rank corr 0.456,
+   top-20 picks 4.903 (notebook 08: 2.000 / 0.455 / 4.957); `direct` 2.020 / 0.445 / 4.780 (notebook 08: 2.023 / 0.443 /
+   4.800). The leak fix worked. Top-20 SE vs direct is ~0.09, so the small gaps are noise.
+4. Re-ran the direct benchmarks (leak fixed): **`direct`, `direct_hl365`, `direct_from2016_seasons` are done**
+   (`data/backtests/recency_full_direct*.parquet`).
+5. `tests/test_weights.py` added (5 tests, passing; 30 tests in total).
+6. **`notebooks/09_recency_weighting.ipynb` drafted, not yet executed.** It has sections 1–5 (weights; minutes
+   model with paired SEs and a chart; why strong recency hurts, with 3 panels; other components with z-scores; full
+   backtest table and chart; the GW12 bug), loads everything from `data/backtests/`, and skips any full config whose
+   parquet is missing. Its final "✅ Decisions for you" cell is a placeholder to fill in once the results are known.
+
+**Still missing:** the full backtests `minutes_from2016_seasons`, `best_combo`, `all_hl365`, `all_hl180` (~14 min
+each; they were running when the session was interrupted, so assume they're lost unless their parquet files exist).
+
+**Results with GW12 excluded (use these, not the older tables below)**
+- Minutes model, rotation-relevant log loss vs current (0.7377): from2016_hl730 −0.0018 (z −2.8, 66% of GWs better);
+  from2016_hl1095 −0.0017 (z −2.4); from2016 season weights (1, .75, .5, .25) −0.0017 (z −2.4); from2016 unweighted
+  −0.0007 (z −0.8); from2022_hl365 +0.0011 (z +1.9); from2022_hl180 +0.0057 (z +6.1); from2016_hl180 +0.0059 (z +5.8).
+  So **gentle decay on more history helps a little; strong recency clearly hurts.**
+- Why: in 2022-23 (five subs) the share of 1–59-minute appearances jumped 24% → 31%, then drifted to ~33%. But
+  P(60+ | started all of the last 5) is ~87% in every season. Effective training matches at the start of 2025-26:
+  from 2016 with season weights ~161k; from 2022 unweighted ~84k; hl180 ~41k.
+- Other components (z vs current; for log-lik negative z = worse): **every weighting variant is significantly worse
+  for goals** (z −3.9 to −4.8); defensive contributions are worse without the 365-day window (all_*: z +2.3 to +4.9),
+  and no different with weights inside it; bonus improves slightly with any half-life (z −1.7 to −3.2); saves improve
+  slightly using all data (z ~−2); assists and cards don't change. **The current 365-day windows are already about
+  right.**
+
+**Next steps (second session onwards)**
+1. Run the missing full configs (two in parallel works):
+   ```bash
+   .venv/Scripts/python scripts/recency_experiment.py full minutes_from2016_seasons best_combo
+   .venv/Scripts/python scripts/recency_experiment.py full all_hl365 all_hl180
+   ```
+2. Sanity-check each run (top-20 for `current` ≈ 4.90 with GW12 excluded).
+3. Execute the notebook (from `notebooks/`):
+   `../.venv/Scripts/python -m jupyter nbconvert --to notebook --execute --inplace 09_recency_weighting.ipynb --ExecutePreprocessor.timeout=900`.
+   Check every chart and table, then fill in the "✅ Decisions for you" cell with a plain-language conclusion and a
+   recommendation. Likely recommendation, if the full backtest agrees: train the **minutes model from 2016-17 with
+   gentle decay** (season weights 1 / .75 / .5 / .25, or a 730-day half-life); keep every other component as it is;
+   don't adopt strong recency weighting; keep the `load_base` bug fix regardless.
+4. Give the user a plain-language summary with the key numbers and the decisions with a recommendation. **Wait for
+   their decisions** before changing production defaults. Then continue with notebook 10 as described in the older
+   "Next steps" below (step 5 onwards).
 
 ## What the user asked for
 
@@ -99,8 +158,17 @@ the notebook.
 `current`, `minutes_from2016_seasons`, `minutes_from2016_hl730`, `best_combo`, `all_hl365`, `all_hl180`,
 `direct`, `direct_hl365`, `direct_from2016_seasons`.
 
-At pause time, `current` was running (~10+ min per component config, ~3 min per direct config). Each config saves
-`data/backtests/recency_full_<name>.parquet` when finished.
+**Done: `current`** (14 min; component configs take ~14 min each, direct ones ~3 min). Each config saves
+`data/backtests/recency_full_<name>.parquet`. Rotation-relevant, 88 gameweeks:
+
+| Run | MAE | Rank corr / GW | Top-20 picks |
+|---|---|---|---|
+| notebook 08 (87 GWs) | 2.000 | 0.455 | 4.957 |
+| **`current` here (88 GWs)** | **2.004** | **0.452** | **4.848** |
+
+These are consistent (no leak). Top-20 picks is ~0.1 lower because there's one more gameweek and features are built
+from 2016-17 history. **Compare every notebook 09 config with this `current` run (same data), not with notebook 08's
+numbers.**
 
 **Leak found and fixed. The direct LightGBM results must be re-run.** The first cached frame included
 `team_goals` / `opp_goals` (realised match scores, added by `add_match_scores`). `DirectLGBM` uses every numeric
@@ -123,7 +191,7 @@ every new full run:** top-20 picks for `current` should be close to notebook 08'
 
 ## Next steps
 
-1. Check `data/backtests/` for `recency_full_current.parquet`; re-run `full current` if it's missing.
+1. Check `data/backtests/` for `recency_full_current.parquet` (finished before the pause); re-run `full current` only if it's missing.
 2. Run the remaining full configs, one or two at a time (the direct ones are quick):
    ```bash
    .venv/Scripts/python scripts/recency_experiment.py full direct direct_hl365 direct_from2016_seasons
