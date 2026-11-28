@@ -28,8 +28,15 @@ the older sections for background.
    backtest table and chart; the GW12 bug), loads everything from `data/backtests/`, and skips any full config whose
    parquet is missing. Its final "✅ Decisions for you" cell is a placeholder to fill in once the results are known.
 
-**Still missing:** the full backtests `minutes_from2016_seasons`, `best_combo`, `all_hl365`, `all_hl180` (~14 min
-each; they were running when the session was interrupted, so assume they're lost unless their parquet files exist).
+**Full backtests finished after the save:** `minutes_from2016_seasons`, `all_hl365`, `all_hl180` (~11 min each).
+**Still missing:** `best_combo` (it was running when the session was interrupted; re-run it unless
+`data/backtests/recency_full_best_combo.parquet` exists).
+
+First look (GW12 excluded; top-20 picks vs `current` 4.903, paired SE): `all_hl365` 4.957 (+0.054, SE 0.033, z ~1.6);
+`all_hl180` 4.925 (+0.022, SE 0.036); MAE slightly worse for both (2.012 / 2.008 vs 1.999), rank corr unchanged.
+So strong recency **nudges top-20 picks up, but not significantly**, while MAE and the component metrics get worse.
+That result needs careful, honest wording in the notebook: it's the user's hypothesis, so report the hint of an
+effect without overselling it. `minutes_from2016_seasons` isn't summarised yet.
 
 **Results with GW12 excluded (use these, not the older tables below)**
 - Minutes model, rotation-relevant log loss vs current (0.7377): from2016_hl730 −0.0018 (z −2.8, 66% of GWs better);
@@ -46,10 +53,9 @@ each; they were running when the session was interrupted, so assume they're lost
   right.**
 
 **Next steps (second session onwards)**
-1. Run the missing full configs (two in parallel works):
+1. Run the missing full config (only `best_combo`, unless its parquet exists):
    ```bash
-   .venv/Scripts/python scripts/recency_experiment.py full minutes_from2016_seasons best_combo
-   .venv/Scripts/python scripts/recency_experiment.py full all_hl365 all_hl180
+   .venv/Scripts/python scripts/recency_experiment.py full best_combo
    ```
 2. Sanity-check each run (top-20 for `current` ≈ 4.90 with GW12 excluded).
 3. Execute the notebook (from `notebooks/`):
