@@ -5,7 +5,35 @@ PR #8 merged an earlier WIP state into `main`, and `origin/main` has since been 
 A new Claude session should read this file in full, start with **Status at the second pause** just below, and use
 the older sections for background.
 
-## Status at the second pause (read this first)
+## Status in the third session (read this first; 2026-11-28/29)
+
+**Notebook 09 is decided and implemented** (commit 93dc553). The user decided: no recency weighting across the
+board (re-check `all_hl365` at the end of 2026-27); the minutes model trains from 2016-17 with season weights
+1/.75/.5/.25 (`MINUTES_TRAIN_FROM`, `MINUTES_WEIGHTS` in `models/weights.py`, now the `ComponentModel` default, and
+`live.py` loads history from 2016-17); other components unchanged; loader fix kept. The confirmation backtest
+(`recency_full_production.parquet`) reproduces the adopted config exactly (MAE 1.9958, top-20 4.8816). Decision
+records are in notebooks 08 and 09 and the README.
+
+**Notebook 10 in progress**
+- PitchAPI European data exists **only from 2021-22** (0 matches for any club before; checked at the API). Local
+  top-up for 2021-22 and 2026-27 is in `data/europe/*.json`; nothing has been written to Supabase.
+- `features/europe.py` fixed: tz-aware datetime arithmetic, the `itertuples` `_row` bug, and features are **NaN in
+  seasons with no European data** (not 0). `tests/test_europe_features.py` covers the deadline rule and coverage.
+- `scripts/europe_experiment.py` now has `minutes` and `full` stages. Variants: production, `control_era` (production
+  features + `eu_covered` flag), europe_schedule, europe_player, europe_all.
+- **Important confound found:** NaN-before-2021-22 acts as an era flag (old vs new substitution patterns). The era
+  flag alone improves minutes log loss by 0.0012, so European variants must be compared against `control_era`.
+- Minutes screen vs `control_era` (rotation-relevant, 87 GWs, paired per GW): europe_all −0.0053 (z −5.0);
+  at clubs in Europe −0.0101 (z −4.3); European tie ≤4 days before kickoff −0.0329 (z −5.9, 79% of GWs better);
+  europe_player close behind; schedule-only not significant at clubs in Europe. Clubs not in Europe also gain −0.002
+  (z −3.6), most likely from knowing a club *isn't* in Europe; flag it honestly.
+- Running/next: full backtests `europe_full_{europe_all,control_era,europe_player}.parquet` (compare with
+  `recency_full_production.parquet`), then write `notebooks/10_european_minutes.ipynb` (slice analysis in the
+  scratchpad script `eu_slices.py`, logic reproduced in the notebook), present to the user, and **wait for decisions**.
+  If adopted: European features in the production minutes model, a `sync-europe` CLI + daily job, live wiring for
+  upcoming rows, and Supabase writes only with the user's OK. Then open the PR (notebooks 08/09/10).
+
+## Status at the second pause
 
 **Done in the second session**
 1. Branch synced (`origin/main` merged in).

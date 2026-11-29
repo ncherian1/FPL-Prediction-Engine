@@ -13,8 +13,11 @@ Features (per player-fixture row of the modelling frame):
   eu_mins_prev          player's minutes in the club's most recent pre-deadline tie, if within 7 days of kickoff
   eu_started_prev       eu_mins_prev >= 60
   eu_mins_14d           player's European minutes in the 14 days before kickoff (pre-deadline ties only)
-  eu_apps_l5            share of the club's last 5 pre-deadline ties he played in (NaN if the club isn't in Europe)
+  eu_apps_l5            share of the club's last 5 pre-deadline ties the player played in (NaN if the club isn't in Europe)
   matches_14d           all competitive matches (PL + Europe) the club plays in the 14 days before kickoff
+
+Coverage: PitchAPI's European data starts in 2021-22. In seasons with no European data at all, every feature is NaN
+(unknown), not 0 ("not in Europe"), so a model trained from 2016-17 doesn't learn that nobody played in Europe then.
 """
 from __future__ import annotations
 
@@ -99,6 +102,11 @@ def _days(a: pd.Series, b: pd.Series) -> pd.Series:
     return (a - b).dt.total_seconds() / 86400
 
 
+def _naive(t: pd.Series) -> np.ndarray:
+    """UTC timestamps as plain datetime64[ns] (numpy can't do arithmetic on tz-aware object arrays)."""
+    return pd.to_datetime(t, utc=True).dt.tz_convert(None).to_numpy().astype("datetime64[ns]")
+
+
 def add_europe_features(frame: pd.DataFrame, club_fx: pd.DataFrame, apps: pd.DataFrame) -> pd.DataFrame:
     """Append FEATURES to the modelling frame (one row per player-fixture)."""
     f = frame.copy()
@@ -125,8 +133,8 @@ def add_europe_features(frame: pd.DataFrame, club_fx: pd.DataFrame, apps: pd.Dat
                        pd.DataFrame({"team_id": fx.team_id, "t": fx.kickoff})])
     counts = []
     for team, g in base.groupby("team_id"):
-        times = np.sort(allfx.loc[allfx.team_id == team, "t"].to_numpy())
-        k = g.ko.to_numpy()
+        times = np.sort(_naive(allfx.loc[allfx.team_id == team, "t"]))
+        k = _naive(g.ko)
         counts.append(pd.Series(np.searchsorted(times, k) - np.searchsorted(times, k - np.timedelta64(14, "D")),
                                 index=g._row.to_numpy()))
     out["matches_14d"] = pd.concat(counts).reindex(out.index).astype(float)
@@ -135,7 +143,7 @@ def add_europe_features(frame: pd.DataFrame, club_fx: pd.DataFrame, apps: pd.Dat
     a = apps.dropna(subset=["player_id"]).assign(player_id=lambda d: d.player_id.astype(int))
     pb = pd.DataFrame({"_row": f._row, "player_id": f.player_id.astype(int), "team_id": f.team_id.astype(int),
                        "ko": ko, "dl": dl})
-    # the club's most recent pre-deadline tie within 7 days of kickoff, and his minutes in it
+    # the club's most recent pre-deadline tie within 7 days of kickoff, and the player's minutes in it
     last_tie = pd.merge_asof(pb.sort_values("dl"), fx[["team_id", "kickoff", "match_id"]], left_on="dl",
                              right_on="kickoff", by="team_id", direction="backward", allow_exact_matches=False)
     recent = last_tie[_days(last_tie.ko, last_tie.kickoff) <= 7]
@@ -149,17 +157,19 @@ def add_europe_features(frame: pd.DataFrame, club_fx: pd.DataFrame, apps: pd.Dat
     m14, apps5 = {}, {}
     fx_by_team = {t: g.sort_values("kickoff") for t, g in fx.groupby("team_id")}
     played_by_player = {p: g for p, g in a_sorted[a_sorted.minutes > 0].groupby("player_id")}
-    for r in pb[out.team_in_europe.to_numpy() == 1].itertuples(index=False):
+    # (itertuples renames columns that start with "_", hence "row")
+    for r in pb[out.team_in_europe.to_numpy() == 1].rename(columns={"_row": "row"}).itertuples(index=False):
         g = played_by_player.get(r.player_id)
         if g is not None:
             w = g[(g.kickoff < r.dl) & (g.kickoff >= r.ko - pd.Timedelta(days=14))]
-            m14[r._row] = float(w.minutes.sum())
+            m14[r.row] = float(w.minutes.sum())
         tf = fx_by_team.get(r.team_id)
         if tf is not None:
             last5 = tf[tf.kickoff < r.dl].tail(5)
             if len(last5) and (r.ko - last5.kickoff.iloc[-1]).days <= 120:     # same campaign, not last season's
                 ids = set(last5.match_id)
-                apps5[r._row] = float(g[g.match_id.isin(ids)].match_id.nunique() / len(ids)) if g is not None else 0.0
+                apps5[r.row] = float(g[g.match_id.isin(ids)].match_id.nunique() / len(ids)) if g is not None else 0.0
     out["eu_mins_14d"] = pd.Series(m14).reindex(out.index).fillna(0.0)
     out["eu_apps_l5"] = pd.Series(apps5).reindex(out.index)
+    out.loc[~base.season.isin(set(fx.season)).to_numpy(), FEATURES] = np.nan     # no European data that season
     return pd.concat([frame.reset_index(drop=True), out[FEATURES].reset_index(drop=True)], axis=1)
