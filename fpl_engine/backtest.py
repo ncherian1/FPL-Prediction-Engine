@@ -36,7 +36,8 @@ class Model(Protocol):
 @dataclass
 class BacktestConfig:
     eval_seasons: tuple[str, ...] = ("2024-25", "2025-26", "2026-27")
-    first_train_season: str = "2022-23"       # 2021-22 is warm-up history only
+    first_train_season: str = "2022-23"       # 2021-22 is warm-up history only. Use "2016-17" for the production
+                                              # ComponentModel: its minutes model trains from 2016-17 (notebook 09)
     retrain_every: int = 5
 
 
