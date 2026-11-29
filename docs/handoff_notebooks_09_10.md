@@ -1,9 +1,46 @@
-# Handoff: notebooks 09 (recency weighting) and 10 (European minutes)
+# Handoff: notebooks 09 (recency weighting) and 10 (European minutes): completed
 
 First paused 2026-11-28 ~15:50; **paused again ~17:30 (second session)**. Branch: `recency-weighting` (pushed;
 PR #8 merged an earlier WIP state into `main`, and `origin/main` has since been merged back into the branch).
 A new Claude session should read this file in full, start with **Status at the second pause** just below, and use
 the older sections for background.
+
+## Current status (2026-11-29): notebooks 09 and 10 are DONE (read this first)
+
+Both notebooks are decided by the user, implemented, recorded (end of notebooks 08/09/10 and README Decision log),
+and in a pull request from `recency-weighting` to `main` for the user to merge. **Nothing on 09/10 is pending
+except the merge.** The older sections below are background only.
+
+**What is now in production**
+- Minutes model trains from 2016-17 with season weights 1/.75/.5/.25 (`MINUTES_TRAIN_FROM`, `MINUTES_WEIGHTS` in
+  `models/weights.py`) and uses `PRODUCTION_FEATURES` = base features + 8 European features (`models/minutes.py`,
+  `features/europe.py`). Other components unchanged (365-day window, unweighted, from 2022-23).
+- `live.py` loads history from 2016-17 and adds European features (`models.dataset.add_europe`); `MODEL_VERSION`
+  is `component-v2`. A live dry run (GW13 2026-27, `write=False`) worked.
+- European data (UCL/UEL/UECL ties of PL clubs, 2021-22 onwards, including upcoming ties and player minutes) is in
+  Supabase `raw.provider_records` (`euro_match`, `euro_match_players`), loaded with the user's OK; the
+  `sync-europe` CLI command exists and `daily` runs it. PitchAPI has no European data before 2021-22; the features
+  are NaN there. Warehouse-built features are identical to the experiment's.
+- `load_base` only reads finished fixtures (mid-gameweek 0-minute bug fix).
+
+**Key results** (87 completed GWs, rotation-relevant): production v2 has rank corr 0.462 (vs 0.458, z 3.6),
+top-20 4.914 (+0.033, SE 0.034, not significant), MAE 1.995. Minutes log loss after a midweek European tie
+−0.033 (z −5.9) vs an era-flag control.
+
+**Open follow-ups (in the user's order)**
+1. **Domestic cups (FA Cup, Carabao Cup):** the user is finding a data source. Then a notebook 10b with the same
+   design as notebook 10 (features NaN where uncovered, era/coverage control, paired backtest vs `component-v2`).
+2. **Multi-gameweek predictions** (3 / 5 / 10 GWs) for transfer planning.
+3. **Better haul probabilities** (P(haul) runs slightly low: 3.7% predicted vs 4.2% actual, notebook 08).
+4. **Re-check strong recency (`all_hl365`) at the end of 2026-27** (the user's hypothesis; notebook 09):
+   rebuild the frame (`scripts/build_frames.py`), then `scripts/recency_experiment.py full all_hl365 current`.
+
+**Gotchas for experiments**
+- Backtests of the production `ComponentModel` need `BacktestConfig(first_train_season="2016-17")` and a frame
+  with European features (`data/frames/model_frame_2016-17_europe.parquet`, built by
+  `scripts/europe_experiment.py features`). Exclude unfinished gameweeks from evaluation (`core.gameweeks.finished`).
+- Model decisions must be logged in the README Decision log with charts (`docs/img/nbNN_*.png`).
+- Never print `.env`; ask before writing new data sources to Supabase.
 
 ## Status in the third session (read this first; 2026-11-28/29)
 

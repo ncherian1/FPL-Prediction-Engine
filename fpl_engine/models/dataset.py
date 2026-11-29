@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import psycopg
 
-from ..features import build_features, load_base
+from ..features import build_features, europe, load_base
 from . import attacking as at
 from . import team_strength as ts
 
@@ -24,7 +24,15 @@ def build_model_frame(base: pd.DataFrame, matches: pd.DataFrame, ctx: pd.DataFra
     return f.merge(extra, on=["player_id", "fixture_id"], how="left")
 
 
-def load_model_frame(conn: psycopg.Connection) -> tuple[pd.DataFrame, pd.DataFrame]:
-    base = load_base(conn)
+def add_europe(conn: psycopg.Connection, frame: pd.DataFrame) -> pd.DataFrame:
+    """Append the European-competition features (notebook 10) from the warehouse's PitchAPI European records."""
+    club_fx, apps = europe.load(conn)
+    return europe.add_europe_features(frame, club_fx, apps)
+
+
+def load_model_frame(conn: psycopg.Connection, since: str = "2021-22",
+                     with_europe: bool = True) -> tuple[pd.DataFrame, pd.DataFrame]:
+    base = load_base(conn, since=since)
     matches = ts.load_matches(conn)
-    return build_model_frame(base, matches), matches
+    frame = build_model_frame(base, matches)
+    return (add_europe(conn, frame) if with_europe else frame), matches

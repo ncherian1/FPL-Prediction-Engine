@@ -72,8 +72,8 @@ def cmd_fetch(seasons):
 
 def cmd_features():
     frame = pd.read_parquet(FRAMES / "model_frame_2016-17.parquet")
-    with db.connect() as conn:
-        club_fx, apps = europe.load(conn, EXTRA)
+    with db.connect() as conn:       # since the notebook 10 decision the warehouse holds every season (2021-22 on);
+        club_fx, apps = europe.load(conn, EXTRA)   # local JSON in data/europe/ only adds anything not yet synced
     t0 = time.time()
     f = europe.add_europe_features(frame, club_fx, apps)
     f.to_parquet(FRAMES / "model_frame_2016-17_europe.parquet")
@@ -136,8 +136,11 @@ def full_configs(rules) -> dict:
     def comp(name, feats):
         return ComponentModel(rules, n_sims=10_000, name=name,
                               minutes_model=mm.MinutesModel(features=feats, sample_weight=MINUTES_WEIGHTS))
-    return {name: (lambda name=name, feats=feats: comp(f"component_{name}", feats))
+    cfgs = {name: (lambda name=name, feats=feats: comp(f"component_{name}", feats))
             for name, feats in MINUTES_VARIANTS.items() if name not in ("production",)}
+    # the production default after the notebook 10 decision (should reproduce europe_all exactly)
+    cfgs["production_v2"] = lambda: ComponentModel(rules, n_sims=10_000, name="component_production_v2")
+    return cfgs
 
 
 def cmd_full(names):

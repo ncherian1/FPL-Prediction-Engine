@@ -14,7 +14,7 @@ from .features import load_base
 from .features.build import add_deadlines
 from .models import attacking as at
 from .models import team_strength as ts
-from .models.dataset import build_model_frame
+from .models.dataset import add_europe, build_model_frame
 from .models.minutes import apply_availability
 from .models.simulate import ComponentModel
 from .models.weights import MINUTES_TRAIN_FROM
@@ -22,7 +22,7 @@ from .scoring import load_rules
 from .sources import fpl_api
 
 log = logging.getLogger(__name__)
-MODEL_VERSION = "component-v1"
+MODEL_VERSION = "component-v2"   # v2: minutes model from 2016-17 with season weights + European features
 PEN_XG = 0.79
 
 
@@ -99,7 +99,7 @@ def predict_gameweek(conn: psycopg.Connection, gameweek: int | None = None, n_si
     up = add_deadlines(pd.concat([up, base.iloc[0:0]], ignore_index=True))
     base_all = pd.concat([base, up], ignore_index=True)
     matches = ts.load_matches(conn)
-    frame = build_model_frame(base_all, matches)
+    frame = add_europe(conn, build_model_frame(base_all, matches))   # European features (notebook 10)
     frame["y_saves"] = pd.to_numeric(frame.y_saves, errors="coerce")
     test = frame[(frame.season == season) & (frame.gameweek == gw) & frame.fixture_id.isin(up.fixture_id)
                  & frame.y_minutes.isna()]
