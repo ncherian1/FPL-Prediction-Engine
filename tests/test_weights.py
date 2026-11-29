@@ -47,3 +47,7 @@ def test_production_defaults():
     assert cm.sample_weight is None and cm.train_from == "2022-23" and cm.calib_days == 365.0
     assert cm.minutes_train_from == "2016-17" and cm.minutes.sample_weight is MINUTES_WEIGHTS
     assert MINUTES_WEIGHTS.season_multipliers == (1, 0.75, 0.5, 0.25) and MINUTES_WEIGHTS.half_life_days is None
+    # notebook 10 decision: European features in the production minutes model, but no era flag
+    from fpl_engine.features.europe import FEATURES as EU
+    from fpl_engine.models.minutes import FEATURES as BASE
+    assert cm.minutes.features == BASE + EU and "eu_covered" not in cm.minutes.features

@@ -23,6 +23,7 @@ docker compose up -d --wait       # local Postgres 16 (or point DATABASE_URL at 
 | `import-vaastav [2019-20 …]` | historical FPL seasons from the Vaastav archive | one-off |
 | `import-football-data [2023-24 …]` | Football-Data.co.uk results, shots, cards, corners, odds and team xG | daily (current season) |
 | `sync-pitchapi [--season 2025-26] [--limit N]` | PitchAPI matches, shots, player stats, lineups and advanced stats | daily (needs key) |
+| `sync-europe [2021-22 …]` | PitchAPI Champions League / Europa League / Conference League ties of PL clubs (results, upcoming ties, player minutes) | daily (part of `daily`, needs key) |
 | `strikerapi-probe [--year 2025]` | about 3 credits: checks StrikerAPI coverage | manual (needs key) |
 | `strikerapi-shots ARS LIV … [--year]` | 10 credits per team: shot maps with xG | manual (needs key) |
 | `match-players` | link PitchAPI teams, fixtures and players to FPL IDs; fill in defensive stats | daily (part of `daily`) |
@@ -49,6 +50,8 @@ scripts/push_to_remote.sh "postgresql://postgres.<ref>:<password>@aws-0-<region>
 | Vaastav archive (2016-17 → 2025-26) | no | ✅ | `core.*` with `source='vaastav'` |
 | Football-Data.co.uk | no | ✅ | `raw.football_data_matches` |
 | PitchAPI (2021-22 → now) | free key | ✅ shots + xG, player match stats, lineups, team advanced stats | `raw.provider_records` |
+| PitchAPI European competitions (2021-22 → now) | same key | ✅ UCL / UEL / UECL ties of PL clubs + player minutes | `raw.provider_records` (`euro_match`, `euro_match_players`) |
+| FA Cup / Carabao Cup | — | ⏳ source to be chosen (PitchAPI doesn't cover them) | — |
 | StrikerAPI | free key, 500 credits/mo | ✅ 2025-26 shot maps loaded (201 credits) | `raw.provider_records` |
 | Understat | no | ✖ skipped: PitchAPI covers xG | — |
 
@@ -74,14 +77,14 @@ Rules this layout enforces:
 ## Prediction model
 
 The production model is the **component model** (`fpl_engine/models/simulate.py`). For each player-fixture it simulates 10,000 matches, scores each draw with the season's rules, and sums double gameweeks. The components are:
-- **minutes** (`minutes.py`), trained from 2016-17 with older seasons down-weighted
+- **minutes** (`minutes.py`), trained from 2016-17 with older seasons down-weighted, and aware of midweek European football (`features/europe.py`)
 - **team strength and fixture difficulty** (`team_strength.py`)
 - **goals and assists** (`attacking.py`)
 - **defensive contributions, saves, cards and bonus** (`defensive.py`)
 
 Live predictions (`fpl_engine/live.py`) apply FPL's injury flags and penalty-taker order. Each run is saved, append-only, in `predictions.model_runs` and `predictions.player_fixture_predictions`; `predictions.v_latest_gameweek` shows the latest run per gameweek.
 
-The model was designed step by step in `notebooks/00`–`09`; every design decision is listed in the [Decision log](#decision-log) below. In the rolling backtest (2024-25 onwards, rotation-relevant players) it beats a direct LightGBM model and every baseline: each gameweek its top-20 picks averaged 4.96 actual points, against 4.80 for LightGBM and 3.92 for FPL form.
+The model was designed step by step in `notebooks/00`–`10`; every design decision is listed in the [Decision log](#decision-log) below. In the rolling backtest (2024-25 onwards, rotation-relevant players) it beats a direct LightGBM model and every baseline: each gameweek its top-20 picks averaged 4.96 actual points, against 4.80 for LightGBM and 3.92 for FPL form. After notebooks 09 and 10 (more minutes history, plus midweek European football), it has the best ranking of any model tested (rank correlation 0.462 vs 0.458 before, on 87 completed gameweeks).
 
 ## Decision log
 
@@ -102,6 +105,7 @@ Every decision about the model is recorded here, with the reasoning and the anal
 | 07 | Defence, saves, cards, bonus | Negative-binomial counts, event-based bonus, 10,000-sim full model |
 | 08 | Full model | Component model in production; team-specific home advantage off |
 | 09 | Recency weighting | No recency weighting across the board; minutes model trains from 2016-17 with season weights 1 / .75 / .5 / .25 |
+| 10 | European minutes | European features in the minutes model; European data synced daily; no era flag; domestic cups next |
 
 <details>
 <summary><b>00 · Data tour</b>: what drives FPL points</summary>
@@ -210,7 +214,7 @@ Underlying numbers beat points form (rank correlation with next goals + assists:
 **Decisions**
 1. **The LightGBM minutes model is the minutes component.**
 2. **Availability overlay:** FPL's chance-of-playing caps P(plays); injured, suspended or unavailable players get 0.
-3. **Cup and European minutes are a tracked follow-up.** *Still open.*
+3. **Cup and European minutes are a tracked follow-up.** European minutes were added in notebook 10; FA Cup and Carabao Cup still need a data source.
 
 **Why:** LightGBM beats the simple lookup on every measure (backtest 2024-25 onwards, retrained every 5 GWs):
 
@@ -317,7 +321,7 @@ Finer home/away effects don't hold up:
 **Decisions**
 1. **The component model (v1) is the production model.** It is stored by `python -m fpl_engine predict` and run by the daily job.
 2. **Team-specific home advantage stays off** (`team_home = False`). The rule: turn it on only if it is a significant improvement, and it isn't (top-20 picks 4.942 with it vs 4.957 without).
-3. **Next steps (open):** cup and European minutes (notebook 10), a multi-gameweek horizon (3 / 5 / 10 GWs), and better haul probabilities. Recency weighting was tested in notebook 09.
+3. **Next steps (open):** domestic-cup minutes (European minutes done in notebook 10), a multi-gameweek horizon (3 / 5 / 10 GWs), and better haul probabilities. Recency weighting was tested in notebook 09.
 
 **Why:** it is best on every measure (rotation-relevant players, 2024-25 onwards, 26,461 player-gameweeks):
 
@@ -390,6 +394,53 @@ Finer home/away effects don't hold up:
 *The season weights were chosen over the slightly better 730-day half-life because the difference is within noise, they are simpler to explain, and they were validated in the full backtest.*
 
 **Other components** (z vs today's 365-day window, using actual minutes): every weighting variant made goals worse (z −3.9 to −4.8). Defensive contributions got worse without the 365-day window (z +2.3 to +4.9). Bonus and saves improved slightly under some variants, but not enough to reach the points. Assists and cards didn't change.
+
+</details>
+
+<details>
+<summary><b>10 · European minutes</b> (2026-11-29)</summary>
+
+**Question:** clubs in the Champions League, Europa League or Conference League rotate around midweek ties. Does telling the minutes model about European fixtures, and who played in them, predict Premier League minutes better? Every arm uses the notebook 09 training setup and the same backtest (87 completed gameweeks).
+
+**Decisions**
+1. **The production minutes model uses 8 European features** (`PRODUCTION_FEATURES` in `models/minutes.py`; built in `features/europe.py`):
+   - **Club calendar** (scheduled weeks ahead, so known before the deadline): `team_in_europe`, days since the last tie and until the next, and matches in the last 14 days.
+   - **Who played**: minutes in the last tie, started it, European minutes in the last 14 days, and share of the last 5 ties played. These count **only ties that kicked off before the FPL deadline**.
+   - Unit tests cover both rules.
+2. **European data is loaded into Supabase and synced daily.** `sync-europe` is part of `daily`. It stores finished and upcoming ties plus player minutes in `raw.provider_records`. Live predictions build the features from there, and the model version is `component-v2`.
+3. **The European data starts in 2021-22** (PitchAPI has nothing earlier). Before that the features are *missing*, not zero.
+4. **No separate era flag.** Missing-before-2021-22 also tells the model a row's era (before or after five substitutes). The experiment controlled for this with a flag-only model, which on its own doesn't help the full model (top-20 −0.013), so it isn't added.
+5. **FA Cup and Carabao Cup come next**, once a data source is chosen, because European minutes proved valuable.
+
+**Why: the minutes model sees midweek rotation coming**
+
+![Midweek rotation](docs/img/nb10_midweek_rotation.png)
+
+*When a club played in Europe in the 4 days before a PL match, rotation-relevant players who weren't used midweek played 60+ minutes only 42% of the time. The old model said 50% and the new one says 45%. Players who played 60+ midweek are rested a little more often than the old model thought (actual 62%, old 66%, new 64%).*
+
+![Minutes log loss by slice](docs/img/nb10_minutes_by_slice.png)
+
+| Rotation-relevant, vs the era-flag control | Change in minutes log loss | z | GWs better |
+|---|---|---|---|
+| All | −0.0053 | −5.0 | 71% |
+| Clubs in Europe | −0.0101 | −4.3 | 68% |
+| … European tie ≤4 days before the PL match | **−0.0329** | **−5.9** | 79% |
+| … European tie ≤4 days after | −0.0237 | −2.0 | 48% |
+| Clubs not in Europe | −0.0021 | −3.6 | 70% |
+
+*Most of the gain comes from knowing who played midweek; the calendar alone isn't significant at clubs in Europe. The small gain at clubs not in Europe most likely comes from knowing a club isn't in Europe, which is known before the season. For scale, notebook 09's best training change was worth 0.0017.*
+
+**Why: full model** (rotation-relevant players, top-20 differences paired per gameweek)
+
+| Model | MAE | Rank corr / GW | Top-20 picks | vs before | SE |
+|---|---|---|---|---|---|
+| **Adopted: with European features** | **1.995** | **0.462** | **4.914** | +0.033 | 0.034 |
+| Before (notebook 09 model) | 1.995 | 0.458 | 4.882 | — | — |
+| Era-flag control | 1.998 | 0.458 | 4.868 | −0.013 | 0.026 |
+
+*Rank correlation is the best of any model so far, and its gain is significant (+0.004, z 3.6). The top-20 gain is within noise: the top 20 is mostly nailed-on starters whose minutes barely move. For players whose club played Europe in the previous 4 days, points MAE drops from 2.200 to 2.165.*
+
+*Confirmation: a backtest of the production default (`ComponentModel()` on features built from Supabase) reproduces the adopted model exactly (MAE 1.995, rank correlation 0.462, top-20 4.914).*
 
 </details>
 

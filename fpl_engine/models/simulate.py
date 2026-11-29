@@ -22,7 +22,7 @@ from lightgbm import LGBMRegressor
 from ..scoring import Rules
 from .attacking import AttackingConfig, AttackingModel
 from .defensive import CardsModel, DefensiveContributionModel, SavesModel
-from .minutes import MinutesModel
+from .minutes import PRODUCTION_FEATURES, MinutesModel
 from .weights import MINUTES_TRAIN_FROM, MINUTES_WEIGHTS
 from .weights import weights_for
 
@@ -80,7 +80,8 @@ class ComponentModel:
                  sample_weight=None, train_from: str = "2022-23", minutes_train_from: str | None = MINUTES_TRAIN_FROM,
                  calib_days: float | None = 365.0, name: str | None = None):
         """sample_weight: recency hook applied to every component (notebook 09); None = unweighted, except the
-        default minutes model, which uses MINUTES_WEIGHTS (season weights 1 / .75 / .5 / .25, notebook 09 decision).
+        default minutes model, which uses MINUTES_WEIGHTS (season weights 1 / .75 / .5 / .25, notebook 09 decision)
+        and the European features (notebook 10 decision; the frame needs them, see models.dataset.add_europe).
         train_from: first season the components train on (xG exists from 2022-23).
         minutes_train_from: the minutes model only needs playing-time history, so it starts earlier (2016-17 by
         default; the training frame must contain those seasons, see load_base(since=...)); None = train_from.
@@ -89,8 +90,8 @@ class ComponentModel:
         self.rules, self.n_sims, self.seed = rules, n_sims, seed
         self.sample_weight, self.train_from, self.calib_days = sample_weight, train_from, calib_days
         self.minutes_train_from = minutes_train_from or train_from
-        self.minutes = minutes_model or MinutesModel(
-            sample_weight=MINUTES_WEIGHTS if sample_weight is None else sample_weight)
+        self.minutes = minutes_model or MinutesModel(     # production minutes model (notebooks 09 and 10)
+            features=PRODUCTION_FEATURES, sample_weight=MINUTES_WEIGHTS if sample_weight is None else sample_weight)
         if name:
             self.name = name
 

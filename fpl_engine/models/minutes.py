@@ -10,6 +10,8 @@ import numpy as np
 import pandas as pd
 from lightgbm import LGBMClassifier
 
+from ..features import europe
+
 CLASSES = ("p0", "p_1_59", "p_60")
 FEATURES = [
     "mins_l1", "mins_l3", "mins_l5", "mins_l10", "apps_l3", "apps_l5", "apps_l10",
@@ -17,6 +19,10 @@ FEATURES = [
     "fixtures_at_club", "new_at_club", "price", "was_home", "dgw", "gw_of_season",
     "pos_GKP", "pos_DEF", "pos_MID", "pos_FWD",
 ]
+# Production feature set (notebook 10 decision): the above plus midweek European football, i.e. the club's European
+# calendar and who played in its pre-deadline ties (features/europe.py). The frame must carry these columns
+# (models.dataset.add_europe).
+PRODUCTION_FEATURES = FEATURES + europe.FEATURES
 
 
 def minutes_class(minutes: pd.Series) -> pd.Series:

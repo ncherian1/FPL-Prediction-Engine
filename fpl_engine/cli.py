@@ -62,6 +62,13 @@ def cmd_sync_pitchapi(conn, args):
     print(reports.provider_coverage(conn, "pitchapi").to_string(index=False))
 
 
+def cmd_sync_europe(conn, args):
+    """European ties of Premier League clubs (UCL / UEL / UECL): results, upcoming ties and player minutes."""
+    from .sources import pitchapi_europe
+    for season in args.seasons or [_current(conn)]:
+        print(season, "European records upserted:", pitchapi_europe.sync_season(conn, season))
+
+
 def cmd_strikerapi_probe(conn, args):
     year = args.year or season_start_year(_current(conn))
     print(strikerapi.probe(conn, year))
@@ -73,7 +80,8 @@ def cmd_strikerapi_shots(conn, args):
 
 
 def cmd_daily(conn, args):
-    """Daily job: FPL core + per-player histories + current Football-Data season (+PitchAPI if keyed)."""
+    """Daily job: FPL core + per-player histories + current Football-Data season (+PitchAPI PL and European
+    data if keyed), then predictions."""
     season = fpl_api.sync_bootstrap(conn)
     fpl_api.sync_fixtures(conn, season)
     fpl_api.sync_player_histories(conn, season)
@@ -81,6 +89,8 @@ def cmd_daily(conn, args):
     from .config import get_settings
     if get_settings().pitchapi_key:
         pitchapi.sync_season(conn, season)
+        from .sources import pitchapi_europe
+        pitchapi_europe.sync_season(conn, season)   # midweek European minutes + upcoming ties (notebook 10)
         from . import matching
         matching.run(conn, write=True)          # link any new players / fixtures
         matching.build_defensive(conn)
@@ -175,6 +185,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--limit", type=int, help="max matches to detail (for testing)")
     s.add_argument("--refresh", action="store_true")
     s.set_defaults(fn=cmd_sync_pitchapi)
+    s = sub.add_parser("sync-europe", help="PitchAPI European ties of PL clubs + player minutes (needs key)")
+    s.add_argument("seasons", nargs="*", help="e.g. 2021-22 (default: current; data exists from 2021-22)")
+    s.set_defaults(fn=cmd_sync_europe)
     s = sub.add_parser("strikerapi-probe", help="~3 credits: teams + games for a season (needs key)")
     s.add_argument("--year", type=int, help="season start year, e.g. 2025")
     s.set_defaults(fn=cmd_strikerapi_probe)
