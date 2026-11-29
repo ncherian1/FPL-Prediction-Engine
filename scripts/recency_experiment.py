@@ -174,11 +174,16 @@ def other_metrics(p: pd.DataFrame) -> pd.DataFrame:
 # stage 2: full simulation backtest
 # ---------------------------------------------------------------------------------------------------------------
 def full_configs(rules) -> dict:
-    """Named full-model configurations. 'current' reproduces production (notebook 08)."""
+    """Named full-model configurations. 'current' reproduces the notebook 08 production model (minutes trained from
+    2022-23, unweighted); 'production' is today's default after the notebook 09 decision (minutes from 2016-17 with
+    season weights), i.e. the same model as 'minutes_from2016_seasons'."""
+    old_minutes = dict(minutes_model=MinutesModel(), minutes_train_from="2022-23")
+
     def comp(name, **kw):
         return ComponentModel(rules, n_sims=10_000, name=name, **kw)
     return {
-        "current": lambda: comp("component_sim"),
+        "current": lambda: comp("component_sim", **old_minutes),
+        "production": lambda: comp("component_production"),
         # best minutes settings from stage 1: more history, gently decayed
         "minutes_from2016_seasons": lambda: comp(
             "component_minutes2016_seasons",
@@ -191,8 +196,10 @@ def full_configs(rules) -> dict:
             "component_best_combo", sample_weight=W(180),
             minutes_model=MinutesModel(sample_weight=SEASONS), minutes_train_from="2016-17"),
         # the strong-recency hypothesis: every component weighted, no fixed window, xG era only
-        "all_hl365": lambda: comp("component_all_hl365", sample_weight=W(365), calib_days=None),
-        "all_hl180": lambda: comp("component_all_hl180", sample_weight=W(180), calib_days=None),
+        "all_hl365": lambda: comp("component_all_hl365", sample_weight=W(365), calib_days=None,
+                                  minutes_train_from="2022-23"),
+        "all_hl180": lambda: comp("component_all_hl180", sample_weight=W(180), calib_days=None,
+                                  minutes_train_from="2022-23"),
         "direct": lambda: DirectLGBM(),
         "direct_hl365": lambda: DirectLGBM(sample_weight=W(365), name="direct_lgbm_hl365"),
         "direct_from2016_seasons": lambda: DirectLGBM(sample_weight=SEASONS, train_from="2016-17",

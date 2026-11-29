@@ -74,14 +74,14 @@ Rules this layout enforces:
 ## Prediction model
 
 The production model is the **component model** (`fpl_engine/models/simulate.py`). For each player-fixture it simulates 10,000 matches, scores each draw with the season's rules, and sums double gameweeks. The components are:
-- **minutes** (`minutes.py`)
+- **minutes** (`minutes.py`), trained from 2016-17 with older seasons down-weighted
 - **team strength and fixture difficulty** (`team_strength.py`)
 - **goals and assists** (`attacking.py`)
 - **defensive contributions, saves, cards and bonus** (`defensive.py`)
 
 Live predictions (`fpl_engine/live.py`) apply FPL's injury flags and penalty-taker order. Each run is saved, append-only, in `predictions.model_runs` and `predictions.player_fixture_predictions`; `predictions.v_latest_gameweek` shows the latest run per gameweek.
 
-The model was designed step by step in `notebooks/00`–`08`; every design decision is listed in the [Decision log](#decision-log) below. In the rolling backtest (2024-25 onwards, rotation-relevant players) it beats a direct LightGBM model and every baseline: each gameweek its top-20 picks averaged 4.96 actual points, against 4.80 for LightGBM and 3.92 for FPL form.
+The model was designed step by step in `notebooks/00`–`09`; every design decision is listed in the [Decision log](#decision-log) below. In the rolling backtest (2024-25 onwards, rotation-relevant players) it beats a direct LightGBM model and every baseline: each gameweek its top-20 picks averaged 4.96 actual points, against 4.80 for LightGBM and 3.92 for FPL form.
 
 ## Decision log
 
@@ -101,6 +101,7 @@ Every decision about the model is recorded here, with the reasoning and the anal
 | 06 | Player attacking | xG/xA share model; no personal finishing multiplier |
 | 07 | Defence, saves, cards, bonus | Negative-binomial counts, event-based bonus, 10,000-sim full model |
 | 08 | Full model | Component model in production; team-specific home advantage off |
+| 09 | Recency weighting | No recency weighting across the board; minutes model trains from 2016-17 with season weights 1 / .75 / .5 / .25 |
 
 <details>
 <summary><b>00 · Data tour</b>: what drives FPL points</summary>
@@ -315,8 +316,8 @@ Finer home/away effects don't hold up:
 
 **Decisions**
 1. **The component model (v1) is the production model.** It is stored by `python -m fpl_engine predict` and run by the daily job.
-2. **Team-specific home advantage stays off** (`team_home = False`).
-3. **Next steps (open):** notebook 09 recency weighting, cup and European minutes, a multi-gameweek horizon (3 / 5 / 10 GWs), and better haul probabilities.
+2. **Team-specific home advantage stays off** (`team_home = False`). The rule: turn it on only if it is a significant improvement, and it isn't (top-20 picks 4.942 with it vs 4.957 without).
+3. **Next steps (open):** cup and European minutes (notebook 10), a multi-gameweek horizon (3 / 5 / 10 GWs), and better haul probabilities. Recency weighting was tested in notebook 09.
 
 **Why:** it is best on every measure (rotation-relevant players, 2024-25 onwards, 26,461 player-gameweeks):
 
@@ -339,6 +340,56 @@ Finer home/away effects don't hold up:
 ![Points distribution](docs/img/nb08_points_distribution.png)
 
 *Why simulate rather than predict one number: two players' distributions can differ sharply. Calvert-Lewin (4.93 xPts) has a much fatter return/haul tail than Haaland (3.63) in this gameweek, which is exactly what P(haul) captures for captaincy.*
+
+</details>
+
+<details>
+<summary><b>09 · Recency weighting</b> (2026-11-28)</summary>
+
+**Question:** would the models predict better if recent seasons and matches counted more in training? Each training row gets weight `0.5^(age / half-life) × season multiplier`, normalised to mean 1. Every option was backtested in the same way as notebook 08: rotation-relevant players, 2024-25 onwards, 87 completed gameweeks, top-20 differences paired per gameweek.
+
+**Decisions**
+1. **No recency weighting across the board.** Strong recency (365-day half-life on every component, no fixed window) gave the largest top-20 nudge, but not a significant one, while its components got worse. Re-check at the end of 2026-27.
+2. **The minutes model trains from 2016-17, with season weights 1 / .75 / .5 / .25** (this season, last season, two back, older). Constants: `MINUTES_TRAIN_FROM` and `MINUTES_WEIGHTS` in `fpl_engine/models/weights.py`. Live predictions now load history from 2016-17.
+3. **Every other component is unchanged:** a 365-day window, unweighted, on the xG era (2022-23 onwards).
+4. **Bug fix kept:** the loader only reads finished fixtures. Mid-gameweek, FPL lists players of unplayed fixtures with 0 minutes, and these had been entering training as "didn't play".
+
+**Why: full model** (top-20 picks = actual points per pick per gameweek)
+
+| Configuration | MAE | Rank corr / GW | Top-20 picks | vs before | SE |
+|---|---|---|---|---|---|
+| Strong recency everywhere, 365-day half-life | 2.012 | 0.455 | 4.957 | +0.054 | 0.033 |
+| Strong recency everywhere, 180-day half-life | 2.008 | 0.454 | 4.925 | +0.022 | 0.036 |
+| Before (notebook 08 model) | 1.999 | 0.456 | 4.903 | — | — |
+| **Adopted:** minutes from 2016-17, season weights | **1.996** | **0.458** | 4.882 | −0.022 | 0.030 |
+| Direct LightGBM (benchmark) | 2.020 | 0.445 | 4.780 | −0.124 | 0.094 |
+
+![Full backtest](docs/img/nb09_full_backtest.png)
+
+*No configuration moves top-20 picks by more than 1.6 standard errors. The +0.054 from strong recency is built from components that get measurably worse (goals log-likelihood z −4.2, defensive-contribution Brier z +3.7), so it is most likely noise. The adopted minutes setting gives slightly better probabilities (MAE, ranking) and the same picks.*
+
+**Why: the minutes model wants more history, gently decayed** (rotation-relevant log loss vs the 2022-23 unweighted model, 0.7377)
+
+![Minutes model recency variants](docs/img/nb09_minutes_recency.png)
+
+| Variant | Change in log loss | z | GWs better |
+|---|---|---|---|
+| from 2016-17, 730-day half-life | −0.0018 | −2.8 | 66% |
+| **from 2016-17, season weights 1 / .75 / .5 / .25** | **−0.0017** | **−2.4** | 61% |
+| from 2016-17, unweighted | −0.0007 | −0.8 | 56% |
+| from 2022-23, 365-day half-life | +0.0011 | +1.9 | 43% |
+| from 2022-23, 180-day half-life | +0.0057 | +6.1 | 28% |
+
+![Why more history helps](docs/img/nb09_why_more_history.png)
+
+*Three reasons:*
+- *When five substitutes became permanent in 2022-23, the share of 1–59-minute appearances jumped from 24% to 31%, then drifted to 33%. Gentle season weights let recent seasons set that level.*
+- *Who plays hasn't changed: a player who started all of their last five plays 60+ minutes about 87% of the time in every season.*
+- *Heavy decay throws data away: a 180-day half-life leaves the equivalent of about 41k matches, against about 161k with the adopted weights.*
+
+*The season weights were chosen over the slightly better 730-day half-life because the difference is within noise, they are simpler to explain, and they were validated in the full backtest.*
+
+**Other components** (z vs today's 365-day window, using actual minutes): every weighting variant made goals worse (z −3.9 to −4.8). Defensive contributions got worse without the 365-day window (z +2.3 to +4.9). Bonus and saves improved slightly under some variants, but not enough to reach the points. Assists and cards didn't change.
 
 </details>
 

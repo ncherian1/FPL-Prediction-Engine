@@ -34,12 +34,16 @@ def test_effective_rows():
     assert effective_rows(np.array([1.0, 0.0, 0.0, 0.0])) == pytest.approx(1)
 
 
-def test_default_models_are_unchanged_by_the_hook():
-    # the hook defaults to None everywhere, so production behaviour is identical without it
+def test_production_defaults():
+    # notebook 09 decisions: the minutes model trains from 2016-17 with season weights; every other component
+    # stays unweighted on the xG era (2022-23 onwards) with its 365-day window
     from fpl_engine.models.direct import DirectLGBM
     from fpl_engine.models.minutes import MinutesModel
     from fpl_engine.models.simulate import ComponentModel
+    from fpl_engine.models.weights import MINUTES_WEIGHTS
     assert MinutesModel().sample_weight is None
     assert DirectLGBM().sample_weight is None and DirectLGBM().train_from == "2022-23"
     cm = ComponentModel(rules=None)
     assert cm.sample_weight is None and cm.train_from == "2022-23" and cm.calib_days == 365.0
+    assert cm.minutes_train_from == "2016-17" and cm.minutes.sample_weight is MINUTES_WEIGHTS
+    assert MINUTES_WEIGHTS.season_multipliers == (1, 0.75, 0.5, 0.25) and MINUTES_WEIGHTS.half_life_days is None

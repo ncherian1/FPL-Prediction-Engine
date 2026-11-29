@@ -46,6 +46,12 @@ class RecencyWeights:
         return w / w.mean() if len(w) else w
 
 
+# Production minutes-model setup (notebook 09 decision): train from 2016-17, each older season counting less.
+# Gentle decay on more history beat both today's 2022-23-only training and strong recency on minutes log loss.
+MINUTES_TRAIN_FROM = "2016-17"
+MINUTES_WEIGHTS = RecencyWeights(season_multipliers=(1, 0.75, 0.5, 0.25))
+
+
 def effective_rows(w: np.ndarray) -> float:
     """Kish effective sample size: how many equally-weighted rows the weighted sample is worth."""
     return float(w.sum() ** 2 / (w ** 2).sum()) if len(w) else 0.0

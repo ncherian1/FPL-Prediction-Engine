@@ -17,6 +17,7 @@ from .models import team_strength as ts
 from .models.dataset import build_model_frame
 from .models.minutes import apply_availability
 from .models.simulate import ComponentModel
+from .models.weights import MINUTES_TRAIN_FROM
 from .scoring import load_rules
 from .sources import fpl_api
 
@@ -93,7 +94,7 @@ def predict_gameweek(conn: psycopg.Connection, gameweek: int | None = None, n_si
                      write: bool = True, details: bool = False):
     """Predict a gameweek. details=True also returns the fitted model and inputs (for notebooks)."""
     season, gw = (fpl_api.current_season(conn), gameweek) if gameweek else target_gameweek(conn)
-    base = load_base(conn)
+    base = load_base(conn, since=MINUTES_TRAIN_FROM)     # the minutes model trains from 2016-17 (notebook 09)
     up = upcoming_rows(conn, season, gw)
     up = add_deadlines(pd.concat([up, base.iloc[0:0]], ignore_index=True))
     base_all = pd.concat([base, up], ignore_index=True)
