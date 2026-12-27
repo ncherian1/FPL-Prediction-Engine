@@ -61,7 +61,7 @@ def freshness(conn: psycopg.Connection) -> pd.DataFrame:
     df = pd.DataFrame(rows, columns=["job", "last_success", "last_failure", "last_rows", "last_error"])
     now = datetime.now(timezone.utc)
     df["age_hours"] = df["last_success"].map(lambda t: round((now - t).total_seconds() / 3600, 1) if t else None)
-    df["last_error"] = df["last_error"].map(lambda e: (e or "").split("\n")[0][:120] or None)
+    df["last_error"] = df["last_error"].map(lambda e: e.split("\n")[0][:120] or None if isinstance(e, str) else None)
     return df
 
 
