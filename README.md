@@ -31,6 +31,7 @@ docker compose up -d --wait       # local Postgres 16 (or point DATABASE_URL at 
 | `predict [--gameweek N] [--sims N]` | predict the next gameweek with the component model and save the run | daily (part of `daily`) |
 | `daily` | runs everything above that is scheduled daily, then predicts and writes reports | daily |
 | `report` | freshness by job, % non-null per stat per season, consolidated current-player table | any time |
+| `export-ui [--season] [--out]` | write the latest prediction run per gameweek to `ui/public/data/predictions.json` for the web UI | after `predict` |
 
 `.github/workflows/ingest.yml` runs `sync-fpl` every 6h and `daily` once a day once the `DATABASE_URL` repo secret is set.
 
@@ -85,6 +86,21 @@ The production model is the **component model** (`fpl_engine/models/simulate.py`
 Live predictions (`fpl_engine/live.py`) apply FPL's injury flags and penalty-taker order. Each run is saved, append-only, in `predictions.model_runs` and `predictions.player_fixture_predictions`; `predictions.v_latest_gameweek` shows the latest run per gameweek.
 
 The model was designed step by step in `notebooks/00`–`10`; every design decision is listed in the [Decision log](#decision-log) below. In the rolling backtest (2024-25 onwards, rotation-relevant players) it beats a direct LightGBM model and every baseline: each gameweek its top-20 picks averaged 4.96 actual points, against 4.80 for LightGBM and 3.92 for FPL form. After notebooks 09 and 10 (more minutes history, plus midweek European football), it has the best ranking of any model tested (rank correlation 0.462 vs 0.458 before, on 87 completed gameweeks).
+
+## Web UI (`ui/`)
+
+A static React + TypeScript app (Vite) with two tabs:
+- **Best picks:** the top 3 per position and a ranked table of every player for the chosen gameweek. Each player is shown with a shirt in the club's colours (goalkeepers in the club's keeper colour). You can filter by position, maximum price and flagged players, and sort by xPts, points per £m, haul or return chance, or expected minutes. Click a row to see where the expected points come from, the minutes probabilities and the p10–p90 range.
+- **How the model works:** headline backtest metrics, the prediction pipeline, a model comparison chart, definitions, and the decision log with the charts from `docs/img/`.
+
+The UI never connects to the database. It reads a JSON snapshot written by `export-ui`, so no credentials reach the browser.
+
+```bash
+python -m fpl_engine export-ui      # from the repo root, after a prediction run
+cd ui && npm install && npm run dev # http://localhost:5173
+```
+
+The model tab's text lives in `ui/src/content/model.ts`. **When you add a decision to the log below, mirror it there.** The charts are imported straight from `docs/img/`, so there is only one copy of each.
 
 ## Decision log
 

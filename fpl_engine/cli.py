@@ -158,6 +158,13 @@ def cmd_report(conn, args):
     print("\nCSV reports:", *paths.values(), sep="\n  ")
 
 
+def cmd_export_ui(conn, args):
+    from pathlib import Path
+    from . import export_ui
+    path = export_ui.write(conn, Path(args.out) if args.out else export_ui.DEFAULT_OUT, args.season)
+    print("UI snapshot:", path)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="fpl_engine")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -203,6 +210,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--gameweek", type=int)
     s.add_argument("--sims", type=int, default=10_000)
     s.set_defaults(fn=cmd_predict)
+    s = sub.add_parser("export-ui", help="write the latest predictions to ui/public/data/predictions.json")
+    s.add_argument("--season", help="e.g. 2026-27 (default: season of the latest prediction run)")
+    s.add_argument("--out", help="output path")
+    s.set_defaults(fn=cmd_export_ui)
     sub.add_parser("match-players", help="link PitchAPI teams/fixtures/players to FPL IDs").set_defaults(
         fn=cmd_match_players)
     sub.add_parser("seed-scoring-rules", help="store FPL scoring rules for every season").set_defaults(
