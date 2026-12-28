@@ -12,10 +12,10 @@ export interface Headline {
 }
 
 export const HEADLINES: Headline[] = [
-  { value: "4.91", label: "pts per pick per GW", detail: "Actual points of the current model's top-20 picks each gameweek (notebook 10 backtest, 2024-25 onwards). FPL form picks: 3.92." },
-  { value: "0.462", label: "rank correlation", detail: "How well the predicted order of players matches the actual order, per gameweek. Best of every model tested." },
+  { value: "4.92", label: "pts per pick per GW", detail: "Actual points of the current model's top-20 picks each gameweek (notebook 11 backtest, 2024-25 onwards). FPL form picks: 3.92." },
+  { value: "0.460", label: "rank correlation", detail: "How well the predicted order of players matches the actual order, per gameweek. Best of every model tested." },
   { value: "1.995", label: "points MAE", detail: "Average absolute gap between predicted and actual points per player-gameweek." },
-  { value: "87", label: "gameweeks backtested", detail: "Rolling-origin backtest: the model only ever sees data from before each deadline." },
+  { value: "92", label: "gameweeks backtested", detail: "Rolling-origin backtest: the model only ever sees data from before each deadline." },
 ];
 
 export const PIPELINE: { step: string; text: string }[] = [
@@ -173,6 +173,21 @@ export const DECISIONS: Decision[] = [
     figures: [
       { src: img("nb10_midweek_rotation.png"), caption: "After a European tie, players not used midweek played 60+ minutes less often than the old model thought (42% actual, 50% old, 45% new)." },
       { src: img("nb10_minutes_by_slice.png"), caption: "The biggest gain is just after a European tie." },
+    ],
+  },
+  {
+    id: "11", title: "Attacking shares", summary: "Attacking defenders",
+    decisions: [
+      "Defenders' goal and assist shares use a 20-match window (other positions keep ~5). Attacking defenders were under-predicted by about 24%; the change removes that bias at no cost to ranking or picks. Model version component-v3.",
+      "No longer window for everyone: it hurts midfield ranking (z −4.1).",
+      "No assist-skill bonus, even for set-piece takers: beating xA barely carries over to the next season, and not at all for defenders.",
+      "Minutes model unchanged: it is well calibrated for regular starters.",
+    ],
+    figures: [
+      { src: img("nb11_attacking_calibration.png"), caption: "Attacking defenders scored and assisted 24% more than predicted with a 5-match window; a 20-match window brings them into line." },
+      { src: img("nb11_full_backtest.png"), caption: "Defenders only: no cost to ranking or picks. Everyone: midfield ranking suffers." },
+      { src: img("nb11_overperformance_persistence.png"), caption: "Beating xG or xA one season barely predicts the next, for set-piece takers too." },
+      { src: img("nb11_minutes_regulars.png"), caption: "For regular starters, predicted and actual 60+ minute rates match." },
     ],
   },
 ];

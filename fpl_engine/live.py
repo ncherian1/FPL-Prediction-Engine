@@ -22,7 +22,8 @@ from .scoring import load_rules
 from .sources import fpl_api
 
 log = logging.getLogger(__name__)
-MODEL_VERSION = "component-v2"   # v2: minutes model from 2016-17 with season weights + European features
+MODEL_VERSION = "component-v3"   # v2: minutes model from 2016-17 with season weights + European features
+                                 # v3: defenders' attacking shares use the ewm20 window (notebook 11)
 PEN_XG = 0.79
 
 
@@ -91,8 +92,9 @@ def penalty_adjustment(conn: psycopg.Connection, frame: pd.DataFrame, rows: pd.D
 
 
 def predict_gameweek(conn: psycopg.Connection, gameweek: int | None = None, n_sims: int = 10_000,
-                     write: bool = True, details: bool = False):
-    """Predict a gameweek. details=True also returns the fitted model and inputs (for notebooks)."""
+                     write: bool = True, details: bool = False, attacking: dict | None = None):
+    """Predict a gameweek. details=True also returns the fitted model and inputs (for notebooks).
+    attacking: extra AttackingConfig options for experiments (notebook 11); None = production."""
     season, gw = (fpl_api.current_season(conn), gameweek) if gameweek else target_gameweek(conn)
     base = load_base(conn, since=MINUTES_TRAIN_FROM)     # the minutes model trains from 2016-17 (notebook 09)
     up = upcoming_rows(conn, season, gw)
@@ -105,7 +107,7 @@ def predict_gameweek(conn: psycopg.Connection, gameweek: int | None = None, n_si
                  & frame.y_minutes.isna()]
     train = frame[frame.y_minutes.notna()]
     rules = load_rules(conn, season)
-    model = ComponentModel(rules, n_sims=n_sims).fit(train)
+    model = ComponentModel(rules, n_sims=n_sims, attacking=attacking).fit(train)
 
     # overlays
     av = availability(conn)

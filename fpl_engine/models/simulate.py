@@ -78,7 +78,7 @@ class ComponentModel:
 
     def __init__(self, rules: Rules, n_sims: int = 10_000, seed: int = 0, minutes_model=None,
                  sample_weight=None, train_from: str = "2022-23", minutes_train_from: str | None = MINUTES_TRAIN_FROM,
-                 calib_days: float | None = 365.0, name: str | None = None):
+                 calib_days: float | None = 365.0, name: str | None = None, attacking: dict | None = None):
         """sample_weight: recency hook applied to every component (notebook 09); None = unweighted, except the
         default minutes model, which uses MINUTES_WEIGHTS (season weights 1 / .75 / .5 / .25, notebook 09 decision)
         and the European features (notebook 10 decision; the frame needs them, see models.dataset.add_europe).
@@ -86,10 +86,12 @@ class ComponentModel:
         minutes_train_from: the minutes model only needs playing-time history, so it starts earlier (2016-17 by
         default; the training frame must contain those seasons, see load_base(since=...)); None = train_from.
         calib_days: the attacking / defensive / saves / cards calibration window; None = all training rows
-        (useful when recency weights already down-weight old rows)."""
+        (useful when recency weights already down-weight old rows).
+        attacking: extra AttackingConfig options (notebook 11 experiments); None = the default attacking model."""
         self.rules, self.n_sims, self.seed = rules, n_sims, seed
         self.sample_weight, self.train_from, self.calib_days = sample_weight, train_from, calib_days
         self.minutes_train_from = minutes_train_from or train_from
+        self.attacking_opts = attacking or {}
         self.minutes = minutes_model or MinutesModel(     # production minutes model (notebooks 09 and 10)
             features=PRODUCTION_FEATURES, sample_weight=MINUTES_WEIGHTS if sample_weight is None else sample_weight)
         if name:
@@ -99,7 +101,7 @@ class ComponentModel:
         tr = train[train.season >= self.train_from]
         w, cd = self.sample_weight, self.calib_days
         self.minutes.fit(train[train.season >= self.minutes_train_from])
-        self.attacking = AttackingModel(AttackingConfig(calib_days=cd), sample_weight=w); self.attacking.fit(tr)
+        self.attacking = AttackingModel(AttackingConfig(calib_days=cd, **self.attacking_opts), sample_weight=w); self.attacking.fit(tr)
         self.dc = DefensiveContributionModel(calib_days=cd, sample_weight=w).fit(tr)
         self.saves = SavesModel(calib_days=cd, sample_weight=w).fit(tr)
         self.cards = CardsModel(calib_days=cd, sample_weight=w).fit(tr)
