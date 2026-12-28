@@ -3,14 +3,15 @@
     λ_goals   = goal share   × team expected goals (notebook 05) × minutes/90 × calibration
     λ_assists = assist share × team expected goals              × minutes/90 × calibration
 
-share = player's xG (or xA) ÷ his team's xG while he was on the pitch, over recent matches, shrunk toward his
-position's average share. The team expected goals already include opponent strength and home advantage, so the
-player model doesn't need its own home/away split (notebook 05 §7).
+share = player's xG (or xA) ÷ the team's xG while the player was on the pitch, over recent matches, shrunk toward
+the position's average share. Defenders use a longer window (ewm20) than other positions (ewm5): notebook 11.
+The team expected goals already include opponent strength and home advantage, so the player model doesn't need
+its own home/away split (notebook 05 §7).
 Goals and assists in a match are modelled as Poisson counts: P(at least one) = 1 − e^(−λ).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -53,6 +54,17 @@ class AttackingConfig:
     k_finishing: float = 10.0      # shrinkage for finishing, in xG units
     calib_days: float = 365.0      # calibrate on the most recent N days of training only: FPL's xG/goals relationship
                                    # shifted (2022-23 goals/xG = 1.42, ~1.0 since), so old seasons would mis-scale
+    # notebook 11 options tested and not adopted (defaults leave them off)
+    prior: str = "position"        # shrink the share toward "position" average, or toward the "player"'s own longer-run
+                                   # share (itself shrunk toward the position average)
+    prior_window: str = "ewm20"    # window for the player's longer-run share
+    k_prior: float = 10.0          # shrinkage of the longer-run share toward the position, in team-xG units
+    assist_skill: bool = False     # multiply assists by a shrunk personal (FPL assists / xA) ratio, relative to position
+    skill_window: str = "ewm20"
+    k_assist_skill: float = 5.0    # shrinkage for the assist ratio, in xA units
+    # override `window` for some positions. Defenders use ewm20: with ewm5, attacking defenders (xG+xA >= 15% of team xG)
+    # were under-predicted by ~24%; ewm20 removes the bias at no cost to ranking or picks (notebook 11).
+    window_by_position: dict | None = field(default_factory=lambda: {"DEF": "ewm20"})
 
 
 class AttackingModel:
@@ -63,15 +75,29 @@ class AttackingModel:
         self.sample_weight = sample_weight    # callable(train) -> weights (recency, notebook 09)
 
     def _sums(self, d: pd.DataFrame, stat: str) -> pd.Series:
-        return d[f"{stat}_sum_{self.cfg.window}"].fillna(0.0)
+        out = d[f"{stat}_sum_{self.cfg.window}"].fillna(0.0)
+        for pos, w in (self.cfg.window_by_position or {}).items():
+            out = out.where(d.position != pos, d[f"{stat}_sum_{w}"].fillna(0.0))
+        return out
+
+    def _prior(self, d: pd.DataFrame, stat: str) -> pd.Series:
+        pos = d.position.map(self.prior_share[stat]).astype(float)
+        if self.cfg.prior == "position":
+            return pos
+        w, k2 = self.cfg.prior_window, self.cfg.k_prior
+        return (d[f"{stat}_sum_{w}"].fillna(0.0) + k2 * pos) / (d[f"team_xg_on_sum_{w}"].fillna(0.0) + k2)
 
     def shares(self, d: pd.DataFrame) -> pd.DataFrame:
         k = self.cfg.k_share
         team_on = self._sums(d, "team_xg_on")
         out = pd.DataFrame(index=d.index)
         for stat in ("xg", "xa"):
-            prior = d.position.map(self.prior_share[stat]).astype(float)
-            out[f"share_{stat}"] = (self._sums(d, stat) + k * prior) / (team_on + k)
+            out[f"share_{stat}"] = (self._sums(d, stat) + k * self._prior(d, stat)) / (team_on + k)
+        if self.cfg.assist_skill:
+            w, ka = self.cfg.skill_window, self.cfg.k_assist_skill
+            c = d.position.map(self.assist_ratio).astype(float)       # position's FPL assists per xA
+            a, x = d[f"assists_sum_{w}"].fillna(0.0), d[f"xa_sum_{w}"].fillna(0.0)
+            out["assist_skill"] = (a + ka * c) / (c * (x + ka))
         if self.cfg.finishing:
             g, x = self._sums(d, "goals"), self._sums(d, "xg")
             kf = self.cfg.k_finishing
@@ -86,13 +112,15 @@ class AttackingModel:
             stat: (t[f"y_{stat}_raw"].fillna(0) * w).groupby(t.position).sum()
             / (t.team_xg_on_actual.fillna(0) * w).groupby(t.position).sum()
             for stat in ("xg", "xa")}
+        self.assist_ratio = ((t.y_assists.fillna(0) * w).groupby(t.position).sum()
+                             / (t.y_xa_raw.fillna(0) * w).groupby(t.position).sum()).replace([np.inf], np.nan).fillna(1.0)
         if "kickoff_time" in t and self.cfg.calib_days:
             keep = t.kickoff_time >= t.kickoff_time.max() - pd.Timedelta(days=self.cfg.calib_days)
             t, w = t[keep], w[keep]
         sh = self.shares(t)
         mins = t.y_minutes.clip(upper=90) / 90
         raw_g = sh.share_xg * t.team_lam_for * mins * (sh.finishing if self.cfg.finishing else 1.0)
-        raw_a = sh.share_xa * t.team_lam_for * mins
+        raw_a = sh.share_xa * t.team_lam_for * mins * (sh.assist_skill if self.cfg.assist_skill else 1.0)
         # calibration: actual goals / assists per unit of raw expectation, by position
         self.calib = {
             "goals": ((t.y_goals * w).groupby(t.position).sum() / (raw_g * w).groupby(t.position).sum()).to_dict(),
@@ -105,7 +133,8 @@ class AttackingModel:
         sh = self.shares(test)
         fin = sh.finishing if self.cfg.finishing else 1.0
         lam_g = sh.share_xg * test.team_lam_for * mins * fin * test.position.map(self.calib["goals"]).astype(float)
-        lam_a = sh.share_xa * test.team_lam_for * mins * test.position.map(self.calib["assists"]).astype(float)
+        ask = sh.assist_skill if self.cfg.assist_skill else 1.0
+        lam_a = sh.share_xa * test.team_lam_for * mins * ask * test.position.map(self.calib["assists"]).astype(float)
         return pd.DataFrame({"lam_goals": lam_g, "lam_assists": lam_a,
                              "p_goal": 1 - np.exp(-lam_g), "p_assist": 1 - np.exp(-lam_a)}, index=test.index)
 

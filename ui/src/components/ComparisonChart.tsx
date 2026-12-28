@@ -52,7 +52,7 @@ export function ComparisonChart() {
           );
         })}
       </svg>
-      <p className="viz-note">Compared in notebook 08. The current model (with the notebook 09–10 changes) scores 4.91 under the later backtest setup. A hindsight-perfect top 20 averages about 11.0.</p>
+      <p className="viz-note">Compared in notebook 08. The current model (with the notebook 09–11 changes) scores 4.92 under the later backtest setup. A hindsight-perfect top 20 averages about 11.0.</p>
     </figure>
   );
 }

@@ -80,12 +80,12 @@ Rules this layout enforces:
 The production model is the **component model** (`fpl_engine/models/simulate.py`). For each player-fixture it simulates 10,000 matches, scores each draw with the season's rules, and sums double gameweeks. The components are:
 - **minutes** (`minutes.py`), trained from 2016-17 with older seasons down-weighted, and aware of midweek European football (`features/europe.py`)
 - **team strength and fixture difficulty** (`team_strength.py`)
-- **goals and assists** (`attacking.py`)
+- **goals and assists** (`attacking.py`): each player's share of team xG and xA, over the last ~5 matches (~20 for defenders)
 - **defensive contributions, saves, cards and bonus** (`defensive.py`)
 
 Live predictions (`fpl_engine/live.py`) apply FPL's injury flags and penalty-taker order. Each run is saved, append-only, in `predictions.model_runs` and `predictions.player_fixture_predictions`; `predictions.v_latest_gameweek` shows the latest run per gameweek.
 
-The model was designed step by step in `notebooks/00`–`10`; every design decision is listed in the [Decision log](#decision-log) below. In the rolling backtest (2024-25 onwards, rotation-relevant players) it beats a direct LightGBM model and every baseline: each gameweek its top-20 picks averaged 4.96 actual points, against 4.80 for LightGBM and 3.92 for FPL form. After notebooks 09 and 10 (more minutes history, plus midweek European football), it has the best ranking of any model tested (rank correlation 0.462 vs 0.458 before, on 87 completed gameweeks).
+The model was designed step by step in `notebooks/00`–`11`; every design decision is listed in the [Decision log](#decision-log) below. In the rolling backtest (2024-25 onwards, rotation-relevant players) it beats a direct LightGBM model and every baseline: each gameweek its top-20 picks averaged 4.96 actual points, against 4.80 for LightGBM and 3.92 for FPL form. After notebooks 09 and 10 (more minutes history, plus midweek European football), it has the best ranking of any model tested (rank correlation 0.462 vs 0.458 before, on 87 completed gameweeks).
 
 ## Web UI (`ui/`)
 
@@ -122,6 +122,7 @@ Every decision about the model is recorded here, with the reasoning and the anal
 | 08 | Full model | Component model in production; team-specific home advantage off |
 | 09 | Recency weighting | No recency weighting across the board; minutes model trains from 2016-17 with season weights 1 / .75 / .5 / .25 |
 | 10 | European minutes | European features in the minutes model; European data synced daily; no era flag; domestic cups next |
+| 11 | Attacking shares | Defenders' xG/xA shares use a 20-match window; no assist skill or player prior; minutes model unchanged |
 
 <details>
 <summary><b>00 · Data tour</b>: what drives FPL points</summary>
@@ -457,6 +458,85 @@ Finer home/away effects don't hold up:
 *Rank correlation is the best of any model so far, and its gain is significant (+0.004, z 3.6). The top-20 gain is within noise: the top 20 is mostly nailed-on starters whose minutes barely move. For players whose club played Europe in the previous 4 days, points MAE drops from 2.200 to 2.165.*
 
 *Confirmation: a backtest of the production default (`ComponentModel()` on features built from Supabase) reproduces the adopted model exactly (MAE 1.995, rank correlation 0.462, top-20 4.914).*
+
+</details>
+
+<details>
+<summary><b>11 · Attacking shares</b> (2026-12-28)</summary>
+
+**Question:** in GW18, De Cuyper (an attacking full-back) was predicted 3.32 xPts against 3.74 for teammate Vušković, despite much better xG and xA. Is the attacking share model too conservative for attacking defenders? Would a longer window, a player-specific prior, or an assist-skill term for set-piece takers help? And should the minutes model lean more on recent games? Every arm uses the same rolling backtest (92 completed gameweeks).
+
+**Why the GW18 gap exists:** Vušković earns +0.83 xPts more from defensive contributions (9.5 actions per 90 vs 3.2; reached 10 in 6 of 17 games, De Cuyper in 0 of 17) and +0.15 from appearance points (P(60+) 0.886 vs 0.785). De Cuyper earns more from goals (+0.21), assists (+0.33) and bonus (+0.09). The clean-sheet chance is the same (0.267).
+
+**Decisions**
+1. **Defenders' goal and assist shares use a 20-match exponentially weighted window (`ewm20`); other positions keep `ewm5`.** Set by `AttackingConfig.window_by_position = {"DEF": "ewm20"}` in `models/attacking.py`. Model version `component-v3`.
+   - This doesn't improve the picks. It is adopted because it removes a measured bias in the xPts users see, at no cost to ranking or picks.
+   - Attacking defenders (xG + xA at least 15% of the team's) were under-predicted by about 24%.
+2. **No longer window for everyone.** It hurts midfield ranking (z −4.1): midfielders' roles change too quickly for a 20-match memory.
+3. **No shrinkage toward the player's own longer-run share.** It over-corrects attacking defenders (actual ÷ predicted 0.92 / 0.90) and makes assists worse match by match.
+4. **No assist-skill multiplier, including for set-piece takers.** Beating xA persists only weakly, not at all for defenders, and no more for set-piece takers. It has no effect on the full model.
+5. **No change to the minutes model.** It is well calibrated for regular starters, and its per-player inputs only look back over the last 1–10 matches. The recency re-check stays scheduled for the end of 2026-27.
+
+**Why: attacking defenders were under-predicted** (actual ÷ predicted, backtest appearances)
+
+![Attacking calibration](docs/img/nb11_attacking_calibration.png)
+
+| Group | Window | Goals | Assists |
+|---|---|---|---|
+| Attacking defenders (57 players, 554 appearances) | ewm5 (before) | 1.235 | 1.245 |
+| | **ewm20 (adopted)** | **1.02** | **0.99** |
+| | player prior | 0.92 | 0.90 |
+| All defenders | ewm5 (before) | 0.904 | 0.993 |
+| Midfielders | ewm5 | 0.970 | 0.971 |
+| Forwards | ewm5 | 0.994 | 0.985 |
+
+*The evidence is borderline: 34 goals against 27.5 predicted, and 55 assists against 44.2 (combined z ≈ 2.0). Match by match, the log-likelihood for attacking defenders doesn't change significantly under any variant, so the case rests on calibration.*
+
+**Why: over-performance doesn't persist** (correlation with the next season, per 90, player-seasons with 900+ minutes)
+
+![Over-performance persistence](docs/img/nb11_overperformance_persistence.png)
+
+| Group | Pairs | Goals − xG | Assists − xA |
+|---|---|---|---|
+| All | 719 | 0.058 | 0.216 |
+| Defenders | 273 | −0.052 | 0.042 |
+| Midfielders | 322 | 0.051 | 0.139 |
+| Forwards | 63 | 0.098 | 0.221 |
+| Set-piece takers | 117 | −0.008 | 0.132 |
+| Not set-piece takers | 602 | 0.064 | 0.239 |
+
+**Why: the minutes model is fine for regulars** (started all of the last 5)
+
+![Minutes for regular starters](docs/img/nb11_minutes_regulars.png)
+
+| Avg minutes over last 5 | Rows | Predicted 60+ | Actual 60+ |
+|---|---|---|---|
+| <70 | 51 | 0.602 | 0.471 |
+| 70–75 | 151 | 0.687 | 0.675 |
+| 75–80 | 447 | 0.746 | 0.740 |
+| 80–85 | 1,210 | 0.798 | 0.815 |
+| 85–90 | 7,074 | 0.890 | 0.891 |
+
+*De Cuyper's P(60+) of 0.785 is what history says for a player averaging 75–85 minutes. Vušković has no Premier League minutes before 2026-27, and the minutes features only look at the last 1–10 matches, so weighting recent seasons more wouldn't change either prediction.*
+
+**Why: full model** (rotation-relevant players, differences vs the notebook 06 window paired per gameweek)
+
+![Full backtest](docs/img/nb11_full_backtest.png)
+
+| Variant | Top-20 picks | z | Rank corr | z | MAE |
+|---|---|---|---|---|---|
+| **Defenders ewm20 (adopted)** | **+0.0005** | **0.0** | **0.0000** | — | +0.0006 |
+| Everyone ewm20 | +0.011 | 0.3 | −0.0025 | −3.4 | +0.0050 |
+| Everyone ewm10 | +0.014 | 0.4 | −0.0008 | −2.0 | +0.0008 |
+| Everyone ewm20 + assist skill | +0.047 | 1.0 | −0.0023 | −3.3 | +0.0043 |
+| Assist skill only | −0.005 | — | 0.0000 | — | −0.0005 |
+| Defenders ewm20 + assist skill | −0.014 | −0.5 | +0.0001 | — | +0.0001 |
+
+*The before model scores MAE 1.994, rank correlation 0.460 and top-20 4.918 on these 92 gameweeks. The defenders-only window costs nothing because the defenders it promotes are rarely top-20 picks. Its MAE rises by 0.0006, which is expected: MAE rewards predicting the typical 1–2 points rather than the average.*
+
+*GW18 again: De Cuyper rises from 3.32 to 3.43 xPts (22nd → 17th among defenders) and Vušković from 3.74 to 3.77. Vušković stays ahead because of defensive contributions and minutes.*
+
+*Confirmation: a backtest of the production default (`ComponentModel()` with no options) reproduces the adopted variant exactly (largest xPts difference 0.0; MAE 1.995, rank correlation 0.460, top-20 4.919 on 92 gameweeks).*
 
 </details>
 
